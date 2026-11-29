@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { bebidas as catalogoDeBebidas, type Bebida } from '../../api/bebidas';
 import { ordenes, ESTADO_ORDEN, type Orden, type OrdenDelEvento, type RenglonOrden } from '../../api/ordenes';
 import { useDatos, useEnvio } from '../../api/useDatos';
@@ -10,7 +10,7 @@ import './ordenes.css';
 
 /**
  * UI-35 · Orden de preparación del evento (docs/sprints/sprint-4.md, decisiones 11 a 25): lo sugerido por el consumo histórico,
- * lo que se va a retirar y lo comprometido por otros eventos próximos, en cajas y botellas. Se genera sola al confirmar
+ * las cantidades planificadas y la disponibilidad del depósito, en cajas y botellas. Se genera sola al confirmar
  * el evento; Compras, Coordinación y Dirección la generan a mano, la recalculan, la ajustan, la confirman y la reabren.
  */
 export function PestanaOrden({ eventoId, tipoEvento }: { eventoId: number; tipoEvento: string }) {
@@ -64,6 +64,14 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
     }
   }
 
+  async function revisarConfirmacion() {
+    const nueva = await enviar(() => ordenes.consultar(evento.id));
+    if (nueva) {
+      alCambiar(nueva);
+      if (nueva.acciones.confirmar) setDialogo('confirmar');
+    }
+  }
+
   if (!orden) {
     return (
       <Card>
@@ -86,10 +94,14 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
   }
 
   const estado = ESTADO_ORDEN[orden.estado];
+  const faltantes = orden.renglones.filter((r) => r.faltante > 0);
   return (
     <div className="orden">
       {aviso && <Alert tone="success">{aviso}</Alert>}
       {error && <Alert tone="danger">{error.message}</Alert>}
+      {faltantes.length > 0 && <Alert tone="warning" title="Stock disponible insuficiente">
+        Revisá los faltantes por bebida. Podés confirmar la orden y completar el stock antes del retiro.
+      </Alert>}
       {consulta.asistentesCambiaron && (
         <Alert tone="warning" icon="triangle-alert" title="Cambiaron los asistentes del evento">
           La sugerencia se calculó sobre {orden.asistentesBase ?? 'una cantidad desconocida de'} asistentes y ahora son{' '}
@@ -117,9 +129,14 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
               empty="La orden no tiene bebidas."
               columns={[
                 { key: 'bebida', header: 'Bebida', render: (r) => `${r.nombre} ${r.presentacion}${r.activa ? '' : ' · Dada de baja'}` },
-                { key: 'sugerida', header: 'Cantidad propuesta', numeric: true, render: (r) => legible(r, r.sugerida) },
-                { key: 'aRetirar', header: 'A retirar', numeric: true, render: (r) => legible(r, r.aRetirar) },
-                { key: 'comprometido', header: 'Comprometido por otros eventos', numeric: true, render: (r) => (r.comprometido > 0 ? legible(r, r.comprometido) : '—') },
+                { key: 'sugerida', header: 'Sugerido', numeric: true, render: (r) => legible(r, r.sugerida) },
+                { key: 'aRetirar', header: 'Solicitado', numeric: true, render: (r) => legible(r, r.aRetirar) },
+                { key: 'pendiente', header: 'Pendiente', numeric: true, render: (r) => legible(r, r.pendiente) },
+                { key: 'fisico', header: 'Stock físico', numeric: true, render: (r) => legible(r, r.fisico) },
+                { key: 'comprometido', header: 'Otros compromisos', numeric: true, render: (r) => legible(r, r.comprometido) },
+                { key: 'disponible', header: 'Disponible', numeric: true, render: (r) => legible(r, r.disponible) },
+                { key: 'faltante', header: 'Faltante', numeric: true, render: (r) => r.faltante > 0
+                  ? <Badge tone="warning">{legible(r, r.faltante)}</Badge> : '—' },
               ]}
             />
           )}
@@ -133,7 +150,7 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
       </Card>
       {!ajustando && (
         <div className="orden__acciones">
-          {acciones.confirmar && <Button icon="circle-check" onClick={() => setDialogo('confirmar')}>Confirmar orden</Button>}
+          {acciones.confirmar && <Button icon="circle-check" loading={guardando} onClick={() => void revisarConfirmacion()}>Confirmar orden</Button>}
           {acciones.ajustar && <Button variant="outline" icon="pencil" onClick={() => setAjustando(true)}>Ajustar cantidades</Button>}
           {acciones.reabrir && <Button variant="outline" icon="lock-open" onClick={() => setDialogo('reabrir')}>Reabrir orden</Button>}
           {acciones.recalcular && <Button variant="outline" icon="refresh-cw" onClick={() => setDialogo('recalcular')}>Recalcular sugerencia</Button>}
@@ -162,7 +179,10 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
           alCerrar={() => setDialogo(null)}
           alConfirmar={() => void hacer(() => ordenes.confirmar(evento.id, orden.version), 'Orden confirmada. La salida a barra queda vinculada a ella.')}
         >
-          Con la orden confirmada ya no se cambian las cantidades. Si algo cambia sobre la marcha, se puede reabrir.
+          <p>Confirmar compromete lo pendiente del pedido. El stock físico se descuenta cuando registrás el retiro.</p>
+          {faltantes.length > 0 && <Alert tone="warning" title="Podés confirmar con faltantes">
+            <ul>{faltantes.map((r) => <li key={r.bebidaId}>{r.nombre} {r.presentacion} · faltan {legible(r, r.faltante)}</li>)}</ul>
+          </Alert>}
         </Confirmacion>
       )}
       {dialogo === 'reabrir' && (
@@ -188,7 +208,7 @@ function Confirmacion({ titulo, accion, icono, guardando, alCerrar, alConfirmar,
   guardando: boolean;
   alCerrar: () => void;
   alConfirmar: () => void;
-  children: string | (string | number)[];
+  children: ReactNode;
 }) {
   return (
     <Dialog
@@ -202,7 +222,7 @@ function Confirmacion({ titulo, accion, icono, guardando, alCerrar, alConfirmar,
         </>
       }
     >
-      <p className="body">{children}</p>
+      <div className="body">{children}</div>
     </Dialog>
   );
 }

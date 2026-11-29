@@ -16,15 +16,10 @@ import ar.edu.utn.vastio.comun.errores.ProblemaException;
 import ar.edu.utn.vastio.configuracion.aplicacion.CatalogoService;
 import ar.edu.utn.vastio.configuracion.dominio.AmbitoMotivo;
 import ar.edu.utn.vastio.configuracion.dominio.Motivo;
-import ar.edu.utn.vastio.notificaciones.aplicacion.NotificacionService;
-import ar.edu.utn.vastio.notificaciones.dominio.TipoNotificacion;
-import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
 /**
  * Registrar ajuste de stock (UI-38): un recuento físico registra un AJUSTE por la diferencia con el saldo teórico, y
- * una rotura declarada, una MERMA que sale de la ubicación. Ninguno edita movimientos: agregan un asiento. Declarar una
- * rotura es simple y sin castigo. Si el saldo queda negativo se acepta y se avisa a Compras y Administración
- * (docs/sprints/sprint-3.md, decisiones 17 y 18).
+ * una rotura declarada, una MERMA que sale de la ubicación. Ambos agregan un asiento al historial.
  */
 @Service
 @Transactional(readOnly = true)
@@ -35,16 +30,14 @@ public class AjusteService {
     private final MovimientoStockRepository movimientos;
     private final MovimientoService movimientoService;
     private final CatalogoService catalogos;
-    private final NotificacionService notificaciones;
 
     public AjusteService(UbicacionRepository ubicaciones, BebidaRepository bebidas, MovimientoStockRepository movimientos,
-            MovimientoService movimientoService, CatalogoService catalogos, NotificacionService notificaciones) {
+            MovimientoService movimientoService, CatalogoService catalogos) {
         this.ubicaciones = ubicaciones;
         this.bebidas = bebidas;
         this.movimientos = movimientos;
         this.movimientoService = movimientoService;
         this.catalogos = catalogos;
-        this.notificaciones = notificaciones;
     }
 
     /** Detalle vacío es null; con el motivo «Otro» es obligatorio. */
@@ -73,7 +66,7 @@ public class AjusteService {
         return new Resultado(registrado.movimiento(), ubicacion, bebida, saldo, nuevo, false);
     }
 
-    /** Sale de la ubicación sin destino. Nunca se rechaza por falta de saldo (regla 5): si queda negativo, se avisa. */
+    /** Registra una merma solo con saldo suficiente. */
     @Transactional
     public Resultado declararRotura(DatosAjuste datos, long usuarioId) {
         Ubicacion ubicacion = ubicacion(datos.ubicacionId());
@@ -82,13 +75,7 @@ public class AjusteService {
         var registrado = movimientoService.registrar(MovimientoStock.merma(bebida, ubicacion, datos.cantidad(), motivo.getId(),
                 datos.detalle(), usuarioId));
         BigDecimal nuevo = registrado.saldoOrigen();
-        boolean negativo = nuevo.signum() < 0;
-        if (negativo) {
-            notificaciones.notificar(null, TipoNotificacion.ALERTA_STOCK,
-                    "Saldo negativo de %s en %s: falta registrar un movimiento.".formatted(bebida.descripcion(), ubicacion.getNombre()),
-                    usuarioId, List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
-        }
-        return new Resultado(registrado.movimiento(), ubicacion, bebida, nuevo.add(datos.cantidad()), nuevo, negativo);
+        return new Resultado(registrado.movimiento(), ubicacion, bebida, nuevo.add(datos.cantidad()), nuevo, false);
     }
 
     /** El catálogo es editable: no alcanza con el id sembrado por V2 ni con pertenecer al ámbito Ajuste. */

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { bebidas, type Bebida } from '../../api/bebidas';
-import { preparaciones, ROLES_PREPARACION, type PantallaPreparacion, type Preparacion, type SolicitudPreparacion } from '../../api/preparaciones';
+import { preparaciones, ROLES_PREPARACION, type PantallaPreparacion, type SolicitudPreparacion } from '../../api/preparaciones';
 import { useDatos, useEnvio } from '../../api/useDatos';
 import { ProblemaApi } from '../../api/problema';
 import { ESTADO_ORDEN } from '../../api/ordenes';
@@ -28,7 +28,7 @@ function rechazoDefinitivo(error: unknown) {
   return error instanceof ProblemaApi && (
     error.status === 409 && ['ESTADO_NO_PERMITE', 'CIRCUITO_CAMBIADO'].includes(error.codigo)
     || error.status === 422 && ['BARRA_INVALIDA', 'DESTINO_INVALIDO', 'SIN_DEPOSITO_MADRE',
-      'NO_REQUIERE_PREPARACION', 'BEBIDA_INEXISTENTE', 'BEBIDA_DADA_DE_BAJA'].includes(error.codigo));
+      'NO_REQUIERE_PREPARACION', 'BEBIDA_INEXISTENTE', 'BEBIDA_DADA_DE_BAJA', 'STOCK_INSUFICIENTE'].includes(error.codigo));
 }
 
 export function PestanaPreparacion({ eventoId }: { eventoId: number }) {
@@ -44,11 +44,12 @@ function ContenidoPreparacion({ eventoId }: { eventoId: number }) {
   }, [eventoId]);
   const datos = useDatos(cargar);
   return <Cargando datos={datos}>{({ pantalla, catalogo }) => <Formulario pantalla={pantalla} catalogo={catalogo}
-    alRegistrar={(p) => datos.fijar((previos) => ({ pantalla: { ...pantalla, historial: [p, ...pantalla.historial.filter((x) => x.id !== p.id)] }, catalogo: previos?.catalogo ?? catalogo }))} />}</Cargando>;
+    alRegistrar={datos.recargar} />}</Cargando>;
 }
 
-function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPreparacion; catalogo: Bebida[]; alRegistrar: (p: Preparacion) => void }) {
+function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPreparacion; catalogo: Bebida[]; alRegistrar: () => void }) {
   const [barraId, setBarraId] = useState(String(pantalla.circuitos[0]?.barra.id ?? ''));
+  const [avisoCompromisos, setAvisoCompromisos] = useState<string | null>(null);
   const [renglones, setRenglones] = useState<{ bebida: Bebida; cantidad: number }[]>([]);
   const [buscar, setBuscar] = useState('');
   const [lector, setLector] = useState(false);
@@ -105,7 +106,8 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
         }
       });
       if (p) {
-        alRegistrar(p);
+        alRegistrar();
+        setAvisoCompromisos(p.avisoCompromisos ?? null);
         setPendiente(null);
         setIncierta(false);
         setRevisando(false);
@@ -125,6 +127,7 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
 
   return <div className="preparacion">
     {aviso && <Alert tone="success" centrar>{aviso}</Alert>}
+    {avisoCompromisos && <Alert tone="warning">{avisoCompromisos}</Alert>}
     {!estadoValido && <Alert tone="info">El evento está {nombreEstado(pantalla.evento.estado)}. Solo podés preparar bebida con el evento confirmado o en curso.</Alert>}
     {!pantalla.madre && <Alert tone="warning">No hay un depósito madre activo. Configuralo en Ubicaciones de stock.</Alert>}
     {pantalla.orden && pantalla.orden.renglones.length > 0 && <Card title="Según la orden de preparación"
@@ -157,6 +160,7 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
       <ul className="ingreso-bebida__renglones">{renglones.map((r) => <li key={r.bebida.id}>
         <Card title={r.bebida.nombre} subtitle={r.bebida.presentacion} actions={<IconButton label={`Sacar ${r.bebida.nombre}`} icon="x" variant="text" disabled={bloqueado}
           onClick={() => setRenglones((previos) => previos.filter((x) => x.bebida.id !== r.bebida.id))} />}>
+          <SaldoPreparacion stock={pantalla.stock?.[r.bebida.id]} cantidad={r.cantidad} />
           <CantidadEnCajas label={`Cantidad de ${r.bebida.nombre}`} value={r.cantidad} porBulto={r.bebida.unidadesPorBulto} unidad={r.bebida.unidad.nombre} disabled={bloqueado}
             onChange={(cantidad) => setRenglones((previos) => previos.map((x) => x.bebida.id === r.bebida.id ? { ...x, cantidad } : x))} />
         </Card>
@@ -181,12 +185,30 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
     </>}>
       {error && <Alert tone="danger">{error.message}</Alert>}
       {incierta && <Alert tone="warning">No sabemos si la operación se confirmó. Recuperala con esta misma carga antes de registrar otra.</Alert>}
+      {!error && renglones.some((r) => r.cantidad > (pantalla.stock?.[r.bebida.id]?.fisico ?? 0)) &&
+        <Alert tone="warning">El stock informado no alcanza. El sistema verificará el saldo del depósito al registrar.</Alert>}
+      {!error && renglones.some((r) => {
+        const stock = pantalla.stock?.[r.bebida.id];
+        return stock && r.cantidad <= stock.fisico && r.cantidad > stock.disponible;
+      }) && <Alert tone="warning">Esta preparación puede usar stock comprometido por otros eventos.</Alert>}
       <p>Pasan las siguientes cantidades de {pantalla.madre?.nombre} a {circuito?.abastecimiento.nombre} para {pantalla.evento.nombre}:</p>
       <ul className="ingreso-bebida__lista">{renglones.map((r) => <li key={r.bebida.id}><span>{r.bebida.nombre} {r.bebida.presentacion}</span><span>
         {cantidadLegible(r.cantidad, r.bebida.unidadesPorBulto, r.bebida.unidad.nombre)}</span></li>)}</ul>
       <p>Este traspaso no cuenta como consumo y no se edita después de registrar.</p>
     </Dialog>}
   </div>;
+}
+
+function SaldoPreparacion({ stock, cantidad }: {
+  stock?: PantallaPreparacion['stock'][number];
+  cantidad: number;
+}) {
+  const { fisico, comprometido, disponible } = stock ?? { fisico: 0, comprometido: 0, disponible: 0 };
+  return <>
+    <p className="body-sm">En botellas · Stock físico {fisico} · Comprometido {comprometido} · Disponible {disponible}</p>
+    {cantidad > 0 && cantidad > fisico &&
+      <Alert tone="warning">Faltan {cantidadLegible(cantidad - fisico, 1, 'Botella')} para este retiro.</Alert>}
+  </>;
 }
 
 function nombreEstado(codigo: string): string {

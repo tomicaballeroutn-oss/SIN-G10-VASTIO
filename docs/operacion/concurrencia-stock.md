@@ -28,8 +28,7 @@ del segundo. Antes de corregir, fallaron ambos casos sin fila previa; pasaron lo
 4. Todo movimiento toma esa misma ancla **antes** de insertar su asiento y actualizar stock. El bloqueo dura hasta el
    commit o rollback de la transacción del caso de uso. Tomarlo otra vez dentro de esa transacción no la bloquea.
 
-Se reemplazó el bloqueo explícito de la fila de saldo; no se agregaron advisory locks ni filas técnicas. El UPSERT conserva
-su actualización atómica y sus bloqueos internos habituales. Los movimientos históricos no se actualizan ni se borran.
+Se reemplazó el bloqueo explícito de la fila de saldo; no se agregaron advisory locks ni filas técnicas. Las entradas usan un UPSERT. Las salidas netas usan un UPDATE condicional que exige saldo suficiente. Los movimientos históricos no se actualizan ni se borran.
 
 Se usa `NO KEY UPDATE`, compatible con `KEY SHARE`, porque ingresos ya pueden haber insertado una cabecera con FK a la
 ubicación. Usar `FOR UPDATE` podría provocar un ciclo de upgrades entre ingresos concurrentes. Hibernate ya utiliza
@@ -43,21 +42,26 @@ ubicación. Usar `FOR UPDATE` podría provocar un ciclo de upgrades entre ingres
   recuento, sin intercalarse entre su lectura y escritura.
 - **Inventario inicial:** ya toma el bloqueo de ubicación antes de comprobar si la carga está cerrada. Comparte el ancla:
   si el recuento se confirma primero, la carga inicial espera y después se rechaza por `CARGA_INICIAL_CERRADA`.
-- **Saldo negativo:** bajo esta serialización, `saldo + (contado - saldo) = contado`; un recuento HTTP válido (no negativo)
-  termina con ese saldo no negativo. Una merma posterior sí puede volverlo negativo y conserva su notificación existente.
+- **Salidas físicas:** preparaciones, retiros a barra, devoluciones, consumos, mermas y ajustes a la baja
+  conservan el bloqueo hasta el final de la transacción. Si falla un renglón se revierte la operación completa.
+- **Saldos históricos:** una entrada puede reducir un déficit preexistente. Un recuento físico de cero o más puede
+  conciliarlo. Las salidas nuevas requieren saldo suficiente.
+- **Compromisos:** cada depósito suma lo pendiente de otras órdenes confirmadas. La preparación informa si afecta
+  ese compromiso y se vuelve a validar el stock físico al guardar.
+- **Reintentos:** preparación, retiro, recuento, rotura y carga inicial requieren el encabezado Idempotency-Key.
+  Un reintento con la misma clave y carga recupera la confirmación. La devolución se protege al cerrar su entrega.
 
 ## Alcance y límites
 
 - Es un bloqueo **por ubicación**, no por combinación ni global. Bebidas distintas de la misma ubicación esperan;
   distintas ubicaciones avanzan en paralelo. Se acepta esta menor concurrencia para compartir el protocolo ya existente
   de carga inicial y mantener una solución simple. Una carga grande retiene la ubicación hasta su commit.
-- Los casos de uso actuales afectan una ubicación por transacción. `MovimientoService` ordena por id ascendente las
-  ubicaciones de un movimiento. Futuros lotes con varias ubicaciones deberán adquirir **todo** su conjunto en ese orden
-  desde el inicio; ordenar cada movimiento por separado no garantiza ausencia de deadlocks entre lotes.
+- Los lotes con varias ubicaciones toman todos sus bloqueos por id ascendente antes de leer y escribir stock.
+  Esto permite que los retiros, las devoluciones y las preparaciones compartan el protocolo del recuento.
 - El protocolo presupone `READ COMMITTED`, como el entorno verificado. Cambiar el aislamiento requiere reevaluar la
   lectura posterior a la espera y el tratamiento de errores/reintentos; no se declara soporte para otra configuración.
 - Las escrituras SQL externas que omitan este protocolo no quedan coordinadas. La aplicación actual actualiza stock
-  exclusivamente a través de `MovimientoService`; no se introduce un trigger ni se modifica el contrato HTTP.
+  a través de `MovimientoService`. Las escrituras de mantenimiento quedan fuera de esta garantía.
 
 ## Pruebas reales
 

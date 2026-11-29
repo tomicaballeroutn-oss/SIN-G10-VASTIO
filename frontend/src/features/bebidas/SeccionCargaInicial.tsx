@@ -3,6 +3,7 @@ import { bebidas, presentacionDeBulto, type Bebida } from '../../api/bebidas';
 import { inventarioInicial, type CargaInicial } from '../../api/inventarioInicial';
 import { NOMBRE_DE_TIPO, ubicaciones } from '../../api/ubicaciones';
 import { useDatos, useEnvio } from '../../api/useDatos';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import { Actor, Alert, Button, CantidadEnCajas, Card, Select, cantidadLegible } from '../../ds';
 import { Cargando } from '../comun/Cargando';
 import { fechaHora } from '../comun/formato';
@@ -70,6 +71,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
   const [valores, setValores] = useState<Map<number, number>>(() => new Map(cargado));
   const [aviso, setAviso] = useState<string | null>(null);
   const { guardando, error, enviar } = useEnvio();
+  const operacionStock = useOperacionStock();
 
   // Las activas, más las dadas de baja que ya tienen algo cargado (se pueden corregir).
   const filas = catalogo.filter((b) => b.activo || (cargado.get(b.id) ?? 0) !== 0);
@@ -79,7 +81,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
 
   async function guardar(): Promise<boolean> {
     if (cambios.length === 0) return true;
-    const nueva = await enviar(() => inventarioInicial.guardar(carga.ubicacion.id, cambios));
+    const nueva = await enviar(() => operacionStock(cambios, (pedido, clave) => inventarioInicial.guardar(carga.ubicacion.id, pedido, clave)));
     if (!nueva) return false;
     alGuardar(nueva);
     setAviso(`Carga inicial de ${nueva.ubicacion.nombre} guardada.`);

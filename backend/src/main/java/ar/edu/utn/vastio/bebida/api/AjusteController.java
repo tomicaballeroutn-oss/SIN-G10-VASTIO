@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import ar.edu.utn.vastio.bebida.aplicacion.AjusteService;
@@ -38,8 +39,10 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class AjusteController {
 
     private final AjusteService ajustes;
+    private final OperacionStockIdempotente idempotencia;
 
-    public AjusteController(AjusteService ajustes) {
+    public AjusteController(AjusteService ajustes, OperacionStockIdempotente idempotencia) {
+        this.idempotencia = idempotencia;
         this.ajustes = ajustes;
     }
 
@@ -63,7 +66,7 @@ public class AjusteController {
 
     /**
      * {@code registrado} false si el recuento coincidió con el saldo. {@code diferencia}: lo que entró (positiva) o salió
-     * (negativa). {@code avisoSaldoNegativo}: quedó negativo y se avisó a Compras y Administración.
+     * (negativa). {@code avisoSaldoNegativo}: se conserva por compatibilidad y vale false.
      */
     public record AjusteResponse(boolean registrado, Long movimientoId, TipoMovimiento tipo, BigDecimal saldoAnterior,
             BigDecimal saldo, BigDecimal diferencia, boolean avisoSaldoNegativo, OffsetDateTime fechaHora) {
@@ -78,19 +81,24 @@ public class AjusteController {
     @Operation(summary = "Registrar un recuento físico", description = """
             Registra un AJUSTE por la diferencia entre lo contado y el saldo teórico. Si coinciden, no registra nada
             (registrado = false). Motivo activo del ámbito Ajuste; detalle obligatorio con «Otro».""")
-    public AjusteResponse recuento(@Valid @RequestBody RecuentoRequest pedido, @AuthenticationPrincipal Jwt jwt) {
-        return AjusteResponse.de(ajustes.registrarRecuento(new DatosAjuste(pedido.ubicacionId(), pedido.bebidaId(),
-                pedido.cantidadContada(), pedido.motivoId(), vacioANulo(pedido.detalle())), UsuarioActual.de(jwt).id()));
+    public AjusteResponse recuento(@RequestHeader("Idempotency-Key") String clave,
+            @Valid @RequestBody RecuentoRequest pedido, @AuthenticationPrincipal Jwt jwt) {
+        long usuarioId = UsuarioActual.de(jwt).id();
+        return idempotencia.ejecutar("recuento", usuarioId, clave, pedido, AjusteResponse.class,
+                () -> AjusteResponse.de(ajustes.registrarRecuento(new DatosAjuste(pedido.ubicacionId(), pedido.bebidaId(),
+                        pedido.cantidadContada(), pedido.motivoId(), vacioANulo(pedido.detalle())), usuarioId)));
     }
 
     @PostMapping("/rotura")
     @Operation(summary = "Declarar una rotura", description = """
             Registra una MERMA que sale de la ubicación. Requiere el motivo activo «Rotura» del ámbito Ajuste.
-            Nunca se rechaza por falta de saldo: si queda negativo, se avisa a
-            Compras y Administración (ALERTA_STOCK).""")
-    public AjusteResponse rotura(@Valid @RequestBody RoturaRequest pedido, @AuthenticationPrincipal Jwt jwt) {
-        return AjusteResponse.de(ajustes.declararRotura(new DatosAjuste(pedido.ubicacionId(), pedido.bebidaId(), pedido.cantidad(),
-                pedido.motivoId(), vacioANulo(pedido.detalle())), UsuarioActual.de(jwt).id()));
+            Requiere Idempotency-Key. Si el saldo es insuficiente, responde 422.""")
+    public AjusteResponse rotura(@RequestHeader("Idempotency-Key") String clave,
+            @Valid @RequestBody RoturaRequest pedido, @AuthenticationPrincipal Jwt jwt) {
+        long usuarioId = UsuarioActual.de(jwt).id();
+        return idempotencia.ejecutar("rotura", usuarioId, clave, pedido, AjusteResponse.class,
+                () -> AjusteResponse.de(ajustes.declararRotura(new DatosAjuste(pedido.ubicacionId(), pedido.bebidaId(),
+                        pedido.cantidad(), pedido.motivoId(), vacioANulo(pedido.detalle())), usuarioId)));
     }
 
     private static String vacioANulo(String valor) {

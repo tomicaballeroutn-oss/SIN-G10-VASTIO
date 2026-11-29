@@ -104,8 +104,8 @@ export interface Devolucion {
 export const entregas = {
   jornada: () => api<EventoDeLaJornada[]>('/entregas/jornada'),
   pantalla: (eventoId: number, barraId: number) => api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}`),
-  retirar: (eventoId: number, barraId: number, datos: DatosRetiro) =>
-    api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}/retiros`, { metodo: 'POST', cuerpo: datos }),
+  retirar: (eventoId: number, barraId: number, datos: DatosRetiro, clave: string) =>
+    api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}/retiros`, { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave } }),
   devolver: (eventoId: number, barraId: number, datos: DatosDevolucion) =>
     api<Devolucion>(`/eventos/${eventoId}/entregas/${barraId}/devolucion`, { metodo: 'POST', cuerpo: datos }),
 };

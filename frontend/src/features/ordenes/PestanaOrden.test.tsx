@@ -17,9 +17,9 @@ const ORDEN: Orden = {
   fechaCalculo: '2026-10-20T10:00:00-03:00', modificacion: null, confirmacion: null, reapertura: null, version: 0,
   renglones: [
     { bebidaId: 1, nombre: 'Fernet Branca', presentacion: '750 ml', unidad: 'Caja', unidadesPorBulto: 6, activa: true,
-      sugerida: 48, aRetirar: 48, comprometido: 36 },
+      sugerida: 48, aRetirar: 48, comprometido: 36, fisico: 46, disponible: 10, pendiente: 48, faltante: 38 },
     { bebidaId: 2, nombre: 'Vodka Smirnoff', presentacion: '700 ml', unidad: 'Botella', unidadesPorBulto: 1, activa: true,
-      sugerida: 5, aRetirar: 5, comprometido: 0 },
+      sugerida: 5, aRetirar: 5, comprometido: 0, fisico: 7, disponible: 7, pendiente: 5, faltante: 0 },
   ],
 };
 
@@ -51,13 +51,28 @@ describe('UI-35 · orden de preparación', () => {
 
     const tabla = await screen.findByRole('table', { name: 'Bebida de la orden de preparación' });
     const fernet = within(tabla).getByRole('row', { name: /Fernet Branca/ });
-    expect(within(fernet).getAllByText('8 cajas')).toHaveLength(2);
+    expect(within(fernet).getAllByText('8 cajas')).toHaveLength(3);
     expect(within(fernet).getByText('6 cajas')).toBeInTheDocument();
-    expect(within(within(tabla).getByRole('row', { name: /Vodka/ })).getAllByText('5 botellas')).toHaveLength(2);
+    expect(within(within(tabla).getByRole('row', { name: /Vodka/ })).getAllByText('5 botellas')).toHaveLength(3);
     expect(screen.getByText('Sugerida según el consumo de 12 eventos cerrados de Quince.')).toBeInTheDocument();
     expect(screen.queryByText(/Calculada sobre/)).not.toBeInTheDocument();
     expect(screen.getByText('Sistema')).toBeInTheDocument();
     expect(screen.getByText('Sugerida')).toBeInTheDocument();
+  });
+
+  it('muestra los faltantes en la confirmación y permite confirmar', async () => {
+    const f = backend(CON_ORDEN, ['COMPRAS'], (p) =>
+      p.ruta === '/eventos/5/orden-preparacion/confirmacion' ?
+        json(200, { ...CON_ORDEN, orden: { ...ORDEN, estado: 'CONFIRMADA' }, acciones: NINGUNA }) : undefined);
+    montar('/eventos/5?pestana=orden');
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Confirmar orden' }));
+    const dialogo = await screen.findByRole('dialog', { name: 'Confirmar orden' });
+    expect(within(dialogo).getByText('Podés confirmar con faltantes')).toBeVisible();
+    expect(within(dialogo).getByText(/Fernet Branca.*faltan 6 cajas y 2 botellas/)).toBeVisible();
+    await u.click(within(dialogo).getByRole('button', { name: 'Confirmar orden' }));
+    expect(await screen.findByText('Confirmada')).toBeVisible();
+    expect(pedidos(f).find((p) => p.metodo === 'POST')?.cuerpo).toEqual({ version: 0 });
   });
 
   it('«Vista para imprimir» arma una hoja propia con lo que hay que retirar y lugar para firmar', async () => {

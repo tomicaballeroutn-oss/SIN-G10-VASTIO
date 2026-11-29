@@ -168,6 +168,9 @@ class ConsultaConsumoIT {
         short segunda = jdbc.queryForObject("""
                 INSERT INTO ubicacion (nombre, tipo, salon_id, ubicacion_abastecimiento_id)
                 VALUES ('Segunda barra consulta', 'BARRA', 1, 1) RETURNING ubicacion_id""", Short.class);
+        jdbc.update("""
+                INSERT INTO stock_ubicacion (ubicacion_id, bebida_id, cantidad, fecha_actualizacion)
+                VALUES (1, ?, 24, now())""", bebida);
         // Compras opera fuera de la jornada, sin depender del reloj de la máquina.
         for (int barra : new int[] {2, segunda}) {
             operar("/api/v1/eventos/" + conBarras + "/entregas/" + barra + "/retiros",
@@ -218,7 +221,7 @@ class ConsultaConsumoIT {
     }
 
     private ResultActions operar(String ruta, String cuerpo) throws Exception {
-        var pedido = post(ruta).header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS));
+        var pedido = post(ruta).header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS));
         if (cuerpo != null) pedido.contentType(MediaType.APPLICATION_JSON).content(cuerpo);
         return mvc.perform(pedido);
     }

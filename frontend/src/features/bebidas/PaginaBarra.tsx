@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { cierres, type EventoPorCerrar } from '../../api/cierres';
 import { entregas, type BebidaParaRetiro, type Devolucion, type Entrega, type EventoDeLaJornada } from '../../api/entregas';
 import { useDatos, useEnvio } from '../../api/useDatos';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import {
   Alert, Button, CantidadEnCajas, Card, Combobox, Dialog, EmptyState, ESTADO_POR_CODIGO, ESTADOS, IconButton, LectorCodigo,
   MovementCard, SalonTag, Select, StatusChip, Switch, cantidadLegible, type ComboboxOption, type SalonId,
@@ -258,6 +259,7 @@ function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: 
   const [aviso, setAviso] = useState<string | null>(null);
   const { guardando, error, enviar, limpiarError } = useEnvio();
 
+  const operacionStock = useOperacionStock();
   const primero = entrega.estadoEntrega === null;
   const origen = directo && entrega.depositoMadre ? entrega.depositoMadre : entrega.origen;
   const agregadas = new Set(renglones.map((r) => r.bebida.id));
@@ -298,10 +300,10 @@ function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: 
   }
 
   async function registrar() {
-    const nueva = await enviar(() => entregas.retirar(entrega.evento.id, entrega.barra.id, {
+    const nueva = await enviar(() => operacionStock({
       directo: directo && !!entrega.depositoMadre,
       renglones: renglones.map((r) => ({ bebidaId: r.bebida.id, cantidad: r.cantidad })),
-    }));
+    }, (pedido, clave) => entregas.retirar(entrega.evento.id, entrega.barra.id, pedido, clave)));
     if (nueva) {
       setAviso(`${primero ? 'Entrega registrada' : 'Retiro adicional registrado'}: ${resumenDeSalida(renglones, entrega.barra.nombre)}`);
       setRevisando(false);

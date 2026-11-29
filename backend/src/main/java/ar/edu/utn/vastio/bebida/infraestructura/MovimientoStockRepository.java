@@ -71,6 +71,24 @@ public interface MovimientoStockRepository extends JpaRepository<MovimientoStock
     List<MovimientoStock> asientos(Short ubicacionId, Long bebidaId, Long eventoId, TipoMovimiento tipo, long desdeId,
             long hastaId);
 
+    interface RetiradoDelDeposito {
+        long getEventoId();
+        long getBebidaId();
+        BigDecimal getCantidad();
+    }
+
+    /** Retiros netos por evento. Las salidas desde transición ya se imputaron al prepararlas. */
+    @Query(nativeQuery = true, value = """
+            SELECT evento_id AS "eventoId", bebida_id AS "bebidaId",
+                   sum(CASE WHEN ubicacion_origen_id = :ubicacionId THEN cantidad ELSE -cantidad END) AS cantidad
+            FROM movimiento_stock
+            WHERE evento_id IN (:eventoIds)
+              AND ((ubicacion_origen_id = :ubicacionId AND tipo IN ('PREPARACION', 'SALIDA_BARRA', 'RETIRO_ADICIONAL'))
+                   OR (ubicacion_destino_id = :ubicacionId AND tipo = 'DEVOLUCION'))
+            GROUP BY evento_id, bebida_id
+            """)
+    List<RetiradoDelDeposito> retiradoDelDeposito(short ubicacionId, Collection<Long> eventoIds);
+
     /** Los eventos con algún movimiento, para el filtro de la consulta. */
     @Query("SELECT DISTINCT m.eventoId FROM MovimientoStock m WHERE m.eventoId IS NOT NULL")
     List<Long> eventosConMovimientos();
@@ -131,16 +149,20 @@ public interface MovimientoStockRepository extends JpaRepository<MovimientoStock
     @Query(nativeQuery = true, value = "SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id = :ubicacionId AND bebida_id = :bebidaId")
     Optional<BigDecimal> saldoDe(short ubicacionId, long bebidaId);
 
-    /**
-     * Suma {@code delta} (positivo o negativo) al saldo de la bebida en la ubicación y devuelve el saldo nuevo. Una sola
-     * sentencia: dos movimientos simultáneos de la misma bebida y ubicación se suman, no se pisan. El saldo puede quedar
-     * negativo (regla 5): no hay CHECK ≥ 0.
-     */
+    /** Suma una entrada, creando la fila cuando hace falta. */
     @Query(nativeQuery = true, value = """
             INSERT INTO stock_ubicacion (ubicacion_id, bebida_id, cantidad, fecha_actualizacion)
-            VALUES (:ubicacionId, :bebidaId, :delta, now())
+            VALUES (:ubicacionId, :bebidaId, :cantidad, now())
             ON CONFLICT (ubicacion_id, bebida_id)
             DO UPDATE SET cantidad = stock_ubicacion.cantidad + EXCLUDED.cantidad, fecha_actualizacion = now()
             RETURNING cantidad""")
-    BigDecimal sumarAlSaldo(short ubicacionId, long bebidaId, BigDecimal delta);
+    BigDecimal sumarAlSaldo(short ubicacionId, long bebidaId, BigDecimal cantidad);
+
+    /** Descuenta una salida validada. El saldo positivo previo garantiza que la fila existe. */
+    @Query(nativeQuery = true, value = """
+            UPDATE stock_ubicacion
+            SET cantidad = cantidad - :cantidad, fecha_actualizacion = now()
+            WHERE ubicacion_id = :ubicacionId AND bebida_id = :bebidaId AND cantidad >= :cantidad
+            RETURNING cantidad""")
+    Optional<BigDecimal> descontarDelSaldo(short ubicacionId, long bebidaId, BigDecimal cantidad);
 }

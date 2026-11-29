@@ -1,9 +1,7 @@
 package ar.edu.utn.vastio.bebida.aplicacion;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,7 +14,6 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import ar.edu.utn.vastio.VastioApplication;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService.EventoParaOrden;
 import ar.edu.utn.vastio.bebida.dominio.Bebida;
@@ -27,6 +24,7 @@ import ar.edu.utn.vastio.bebida.dominio.TipoUbicacion;
 import ar.edu.utn.vastio.bebida.dominio.Ubicacion;
 import ar.edu.utn.vastio.bebida.infraestructura.BebidaRepository;
 import ar.edu.utn.vastio.bebida.infraestructura.OrdenPreparacionRepository;
+import ar.edu.utn.vastio.bebida.infraestructura.MovimientoStockRepository;
 import ar.edu.utn.vastio.bebida.infraestructura.UbicacionRepository;
 import ar.edu.utn.vastio.comun.errores.ProblemaException;
 import ar.edu.utn.vastio.comun.seguridad.UsuarioActual;
@@ -45,21 +43,20 @@ import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 @Transactional(readOnly = true)
 public class OrdenPreparacionService {
 
-    /** «Ya comprometido por otros eventos próximos»: las órdenes vigentes de esta cantidad de días desde hoy. */
-    public static final int DIAS_COMPROMETIDO = 15;
-
-    private static final ZoneId ZONA = ZoneId.of(VastioApplication.ZONA_HORARIA);
-
     private final OrdenPreparacionRepository ordenes;
     private final ConsultaEventoService eventos;
     private final SugerenciaOrden sugerencias;
     private final UbicacionRepository ubicaciones;
     private final NotificacionService notificaciones;
     private final BebidaRepository bebidas;
+    private final CompromisosStock compromisos;
+    private final MovimientoStockRepository movimientos;
 
     public OrdenPreparacionService(OrdenPreparacionRepository ordenes, ConsultaEventoService eventos,
             SugerenciaOrden sugerencias, UbicacionRepository ubicaciones, NotificacionService notificaciones,
-            BebidaRepository bebidas) {
+            BebidaRepository bebidas, CompromisosStock compromisos, MovimientoStockRepository movimientos) {
+        this.compromisos = compromisos;
+        this.movimientos = movimientos;
         this.bebidas = bebidas;
         this.ordenes = ordenes;
         this.eventos = eventos;
@@ -68,8 +65,9 @@ public class OrdenPreparacionService {
         this.notificaciones = notificaciones;
     }
 
-    /** Un renglón con lo que ya tienen comprometido las órdenes vigentes de otros eventos próximos, en botellas. */
-    public record Renglon(DetalleOrden detalle, BigDecimal comprometido) {
+    /** Disponible y faltante se calculan sobre lo pendiente del evento, en botellas. */
+    public record Renglon(DetalleOrden detalle, BigDecimal fisico, BigDecimal comprometido, BigDecimal disponible,
+            BigDecimal pendiente, BigDecimal faltante) {
     }
 
     /**
@@ -94,10 +92,20 @@ public class OrdenPreparacionService {
         if (orden.isEmpty()) {
             return new Consulta(evento, null, List.of());
         }
-        Map<Long, BigDecimal> comprometido = orden.get().isVigente() ? comprometido(eventoId) : Map.of();
-        return new Consulta(evento, orden.get(), orden.get().getRenglones().stream()
-                .map(r -> new Renglon(r, comprometido.getOrDefault(r.getBebida().getId(), BigDecimal.ZERO)))
-                .toList());
+        OrdenPreparacion actual = orden.get();
+        short origenId = actual.getOrigen().getId();
+        var situacion = compromisos.consultar(origenId, eventoId);
+        var saldos = bebidas.saldosDe(origenId).stream().collect(Collectors.toMap(
+                BebidaRepository.SaldoBebida::getBebidaId, BebidaRepository.SaldoBebida::getCantidad));
+        return new Consulta(evento, actual, actual.getRenglones().stream().map(r -> {
+            long bebidaId = r.getBebida().getId();
+            BigDecimal fisico = saldos.getOrDefault(bebidaId, BigDecimal.ZERO);
+            BigDecimal comprometido = situacion.comprometido().getOrDefault(bebidaId, BigDecimal.ZERO);
+            BigDecimal disponible = fisico.subtract(comprometido).max(BigDecimal.ZERO);
+            BigDecimal pendiente = actual.isVigente() ? r.getCantidadARetirar()
+                    .subtract(situacion.retiradoPropio().getOrDefault(bebidaId, BigDecimal.ZERO)).max(BigDecimal.ZERO) : BigDecimal.ZERO;
+            return new Renglon(r, fisico, comprometido, disponible, pendiente, pendiente.subtract(disponible).max(BigDecimal.ZERO));
+        }).toList());
     }
 
     /** Los eventos Confirmados y En curso, del más próximo al más lejano, con su orden vigente. */
@@ -175,6 +183,7 @@ public class OrdenPreparacionService {
     public OrdenPreparacion confirmar(long eventoId, int version, UsuarioActual quien) {
         EventoParaOrden evento = eventos.paraOrden(eventoId);
         OrdenPreparacion orden = editable(eventoId, version, evento, "confirmar");
+        movimientos.bloquearUbicacion(orden.getOrigen().getId());
         orden.confirmar(quien.id(), OffsetDateTime.now());
         return ordenes.saveAndFlush(orden);
     }
@@ -191,6 +200,7 @@ public class OrdenPreparacionService {
         if (orden.getEstado() != EstadoOrden.CONFIRMADA) {
             throw ProblemaException.reglaDeNegocio("ORDEN_NO_CONFIRMADA", "La orden no está confirmada: se puede ajustar directamente.");
         }
+        movimientos.bloquearUbicacion(orden.getOrigen().getId());
         orden.reabrir(quien.id(), OffsetDateTime.now());
         return ordenes.saveAndFlush(orden);
     }
@@ -203,7 +213,10 @@ public class OrdenPreparacionService {
     /** Al cancelar el evento: la orden vigente queda Descartada (docs/negocio/maquina-de-estados.md). */
     @Transactional
     public void descartarAlCancelar(long eventoId) {
-        ordenes.vigente(eventoId).ifPresent(OrdenPreparacion::descartar);
+        ordenes.vigente(eventoId).ifPresent(orden -> {
+            movimientos.bloquearUbicacion(orden.getOrigen().getId());
+            orden.descartar();
+        });
     }
 
     /**
@@ -242,19 +255,6 @@ public class OrdenPreparacionService {
                 recortar("Orden de preparación sugerida: %s (%s)".formatted(evento.evento().nombre(), evento.evento().codigo())),
                 usuarioId, List.of(RolCodigo.COMPRAS));
         return orden;
-    }
-
-    /** Por bebida, lo que tienen a retirar las órdenes vigentes de los otros eventos de los próximos días. */
-    private Map<Long, BigDecimal> comprometido(long eventoId) {
-        LocalDate hoy = LocalDate.now(ZONA);
-        List<Long> proximos = eventos.paraOrdenes().stream()
-                .filter(e -> e.evento().eventoId() != eventoId && !e.fecha().isBefore(hoy)
-                        && !e.fecha().isAfter(hoy.plusDays(DIAS_COMPROMETIDO)))
-                .map(e -> e.evento().eventoId()).toList();
-        Map<Long, BigDecimal> suma = new HashMap<>();
-        ordenes.vigentes(proximos).forEach(o -> o.getRenglones().forEach(r ->
-                suma.merge(r.getBebida().getId(), r.getCantidadARetirar(), BigDecimal::add)));
-        return suma;
     }
 
     private Optional<Ubicacion> madre() {

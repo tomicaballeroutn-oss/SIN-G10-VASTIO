@@ -177,24 +177,30 @@ class SalidaBarraIT {
     }
 
     @Test
-    void unSaldoNegativoSeAceptaYAvisaAComprasYAdministracion() throws Exception {
-        Usuario barra = personas.de(RolCodigo.BARRA);
-        Usuario compras = personas.de(RolCodigo.COMPRAS);
-        Usuario administracion = personas.de(RolCodigo.ADMINISTRACION);
-        saldo(DEPOSITO, ron, -46); // queda en 2
+    void unRetiroSinStockSeRechazaSinExponerElSaldoABarra() throws Exception {
+        saldo(DEPOSITO, ron, -46);
+        retirar(RolCodigo.BARRA, evento, BARRA_AVRIL, renglon(ron, 6)).andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.codigo").value("STOCK_INSUFICIENTE"))
+                .andExpect(jsonPath("$.detail", not(containsString("existente"))));
+        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("2");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM entrega WHERE evento_id = ?", Integer.class, evento)).isZero();
+    }
 
-        retirar(barra, evento, BARRA_AVRIL, false, renglon(ron, 6)).andExpect(status().isCreated());
-        entityManager.flush();
-
-        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("-4");
-        Long aviso = jdbc.queryForObject("""
-                SELECT notificacion_id FROM notificacion WHERE tipo = 'ALERTA_STOCK' AND mensaje LIKE '%Ron de salida%'""", Long.class);
-        List<Long> destinatarios = jdbc.queryForList("SELECT usuario_id FROM notificacion_destinatario WHERE notificacion_id = ?",
-                Long.class, aviso);
-        assertThat(destinatarios).contains(compras.getId(), administracion.getId()).doesNotContain(barra.getId());
-        assertThat(jdbc.queryForObject("SELECT mensaje FROM notificacion WHERE notificacion_id = ?", String.class, aviso))
-                .isEqualTo("Saldo negativo en Depósito principal después de una salida a Barra Avril: Ron de salida 750 ml. "
-                        + "Falta registrar un movimiento.");
+    @Test
+    void unaClaveRepetidaRecuperaElRetiroSinDescontarDosVeces() throws Exception {
+        String ruta = "/api/v1/eventos/{id}/entregas/{barra}/retiros";
+        String token = personas.bearer(RolCodigo.COMPRAS);
+        String cuerpo = """
+                {"renglones":[{"bebidaId":%d,"cantidad":6}]}""".formatted(ron);
+        String respuesta = null;
+        for (int i = 0; i < 2; i++) {
+            String recibida = mvc.perform(post(ruta, evento, BARRA_AVRIL).header(HttpHeaders.AUTHORIZATION, token)
+                            .header("Idempotency-Key", "mismo-retiro").contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+            if (i == 0) respuesta = recibida;
+            else assertThat(recibida).isEqualTo(respuesta);
+        }
+        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("42");
     }
 
     @Test
@@ -366,13 +372,13 @@ class SalidaBarraIT {
         for (Renglon r : renglones) {
             lista.append(lista.isEmpty() ? "" : ",").append("{\"bebidaId\":%d,\"cantidad\":%d}".formatted(r.bebidaId(), r.cantidad()));
         }
-        return mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", eventoId, barraId)
+        return mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", eventoId, barraId).header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                 .header(HttpHeaders.AUTHORIZATION, personas.bearer(quien)).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"directo\":%s,\"renglones\":[%s]}".formatted(directo, lista)));
     }
 
     private ResultActions retirarJson(RolCodigo rol, long eventoId, int barraId, String json) throws Exception {
-        return mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", eventoId, barraId)
+        return mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", eventoId, barraId).header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                 .header(HttpHeaders.AUTHORIZATION, personas.bearer(rol)).contentType(MediaType.APPLICATION_JSON).content(json));
     }
 

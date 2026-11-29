@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import ar.edu.utn.vastio.bebida.api.IngresoDto.Persona;
@@ -41,9 +42,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class InventarioInicialController {
 
     private final InventarioInicialService inventario;
+    private final OperacionStockIdempotente idempotencia;
     private final UsuarioService usuarios;
 
-    public InventarioInicialController(InventarioInicialService inventario, UsuarioService usuarios) {
+    public InventarioInicialController(InventarioInicialService inventario, UsuarioService usuarios, OperacionStockIdempotente idempotencia) {
+        this.idempotencia = idempotencia;
         this.inventario = inventario;
         this.usuarios = usuarios;
     }
@@ -78,10 +81,13 @@ public class InventarioInicialController {
             Se puede guardar varias veces. Una bebida nueva genera INVENTARIO_INICIAL; una ya cargada que cambia, un AJUSTE
             por la diferencia con el motivo «Error de carga» que referencia al original. Si la ubicación tiene movimientos
             de otro tipo, se rechaza: se corrige con un recuento.""")
-    public CargaResponse guardar(@PathVariable short ubicacionId, @Valid @RequestBody CargaRequest pedido,
+    public CargaResponse guardar(@PathVariable short ubicacionId, @RequestHeader("Idempotency-Key") String clave,
+            @Valid @RequestBody CargaRequest pedido,
             @AuthenticationPrincipal Jwt jwt) {
         List<Renglon> renglones = pedido.renglones().stream().map(r -> new Renglon(r.bebidaId(), r.cantidad())).toList();
-        return respuesta(inventario.guardar(ubicacionId, renglones, UsuarioActual.de(jwt).id()));
+        long usuarioId = UsuarioActual.de(jwt).id();
+        return idempotencia.ejecutar("inventario-inicial/" + ubicacionId, usuarioId, clave, pedido, CargaResponse.class,
+                () -> respuesta(inventario.guardar(ubicacionId, renglones, usuarioId)));
     }
 
     private CargaResponse respuesta(CargaInicial carga) {

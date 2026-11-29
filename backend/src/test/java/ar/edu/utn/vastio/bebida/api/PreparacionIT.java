@@ -115,6 +115,7 @@ class PreparacionIT {
         assertThat(cuenta("movimiento_stock")).isOne();
     }
     @Test void ordenDeRenglonesNoDuplica() throws Exception {
+        jdbc.update("INSERT INTO stock_ubicacion(ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (1,?,2,now())", otra);
         registrar("clave",cuerpo(2,destino,renglon(bebida,"12")+","+renglon(otra,"2")),RolCodigo.COMPRAS).andExpect(status().isCreated());
         registrar("clave",cuerpo(2,destino,renglon(otra,"2.00")+","+renglon(bebida,"12.00")),RolCodigo.COMPRAS).andExpect(status().isOk());
         assertThat(cuenta("movimiento_stock")).isEqualTo(2);
@@ -152,14 +153,58 @@ class PreparacionIT {
         jdbc.update("UPDATE ubicacion SET ubicacion_abastecimiento_id=1 WHERE ubicacion_id=2"); em.clear();
         registrar().andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.codigo").value("NO_REQUIERE_PREPARACION")); sinEfectos();
     }
-    @Test void negativoYAlertaUnica() throws Exception {
-        personas.de(RolCodigo.ADMINISTRACION); personas.de(RolCodigo.COMPRAS); em.flush();
-        String c=cuerpo(2,destino,renglon(bebida,"40"));
-        int antes=jdbc.queryForObject("SELECT count(*) FROM notificacion WHERE tipo='ALERTA_STOCK'",Integer.class);
-        registrar("clave",c,RolCodigo.COMPRAS).andExpect(status().isCreated()); registrar("clave",c,RolCodigo.COMPRAS).andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",BigDecimal.class,bebida)).isEqualByComparingTo("-10");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM notificacion WHERE tipo='ALERTA_STOCK'",Integer.class)).isEqualTo(antes+1);
+    @Test void faltantesDeTodosLosRenglonesBloqueanSinGuardar() throws Exception {
+        String carga = cuerpo(2, destino, renglon(bebida, "40") + "," + renglon(otra, "2"));
+        registrar("clave", carga, RolCodigo.COMPRAS).andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.codigo").value("STOCK_INSUFICIENTE"))
+                .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("existente 30, solicitado 40, faltan 10")))
+                .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("existente 0, solicitado 2, faltan 2")));
+        sinEfectos();
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",
+                BigDecimal.class, bebida)).isEqualByComparingTo("30");
     }
+
+    @Test void retiroCompletoDejaCeroYLaMismaClaveNoDescuentaOtraVez() throws Exception {
+        String carga = cuerpo(2, destino, renglon(bebida, "30"));
+        registrar("clave", carga, RolCodigo.COMPRAS).andExpect(status().isCreated());
+        registrar("clave", carga, RolCodigo.COMPRAS).andExpect(status().isOk());
+        assertThat(cuenta("movimiento_stock")).isOne();
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",
+                BigDecimal.class, bebida)).isEqualByComparingTo("0");
+    }
+    @Test void elRetiroReduceElCompromisoPropioYAvisaSiAfectaOtroEvento() throws Exception {
+        long otroEvento = escenario.evento("avril", LocalDate.of(2035, 2, 8), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otro evento");
+        confirmarOrden(evento, 16);
+        confirmarOrden(otroEvento, 20);
+        personas.de(RolCodigo.ADMINISTRACION);
+        jdbc.update("UPDATE stock_ubicacion SET cantidad = 30 WHERE ubicacion_id = 1 AND bebida_id = ?", bebida);
+        String aviso = "Esta preparación afecta compromisos de otros eventos";
+        registrar("afecta-otro", valido(), RolCodigo.COMPRAS).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.avisoCompromisos", org.hamcrest.Matchers.containsString(aviso)));
+        registrar("afecta-otro", valido(), RolCodigo.COMPRAS).andExpect(status().isOk())
+                .andExpect(jsonPath("$.avisoCompromisos", org.hamcrest.Matchers.containsString(aviso)));
+        mvc.perform(get("/api/v1/eventos/{id}/orden-preparacion", evento)
+                        .header("Authorization", personas.bearer(RolCodigo.COMPRAS)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orden.renglones[0].pendiente").value(4))
+                .andExpect(jsonPath("$.orden.renglones[0].comprometido").value(20));
+        mvc.perform(get("/api/v1/eventos/{id}/orden-preparacion", otroEvento)
+                        .header("Authorization", personas.bearer(RolCodigo.COMPRAS)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(4));
+        assertThat(cuenta("movimiento_stock")).isOne();
+        assertThat(cuenta("notificacion")).isOne();
+    }
+
+    private void confirmarOrden(long id, int cantidad) {
+        long orden = jdbc.queryForObject("""
+                INSERT INTO orden_preparacion(evento_id,estado,ubicacion_origen_id)
+                VALUES (?,'CONFIRMADA',1) RETURNING orden_id""", Long.class, id);
+        jdbc.update("""
+                INSERT INTO detalle_orden_preparacion(orden_id,bebida_id,cantidad_sugerida,cantidad_a_retirar)
+                VALUES (?,?,?,?)""", orden, bebida, cantidad, cantidad);
+    }
+
     @Test void claveObligatoria() throws Exception {
         mvc.perform(post("/api/v1/eventos/{id}/preparaciones",evento).header("Authorization",personas.bearer(RolCodigo.COMPRAS))
                 .contentType(MediaType.APPLICATION_JSON).content(valido())).andExpect(status().isBadRequest()); sinEfectos();

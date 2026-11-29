@@ -28,7 +28,7 @@ class MigracionesIT {
     TransactionTemplate transacciones;
 
     @Test
-    void creaLas42Tablas() {
+    void creaLas43Tablas() {
         Integer tablas = jdbc.queryForObject("""
                 SELECT count(*) FROM information_schema.tables
                 WHERE table_schema = 'public'
@@ -36,7 +36,15 @@ class MigracionesIT {
                   AND table_name <> 'flyway_schema_history'
                 """, Integer.class);
 
-        assertThat(tablas).isEqualTo(42);
+        assertThat(tablas).isEqualTo(43);
+        assertThat(jdbc.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'operacion_stock_idempotente'
+                """, String.class)).containsExactlyInAnyOrder("alcance", "usuario_id", "clave", "huella", "respuesta");
+        assertThat(jdbc.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'preparacion_evento' AND column_name = 'aviso_compromisos'
+                """, String.class)).isEqualTo("YES");
     }
 
     @ParameterizedTest(name = "{0} tiene {1} filas")

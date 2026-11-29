@@ -3,6 +3,7 @@ import { MOTIVO_RECUENTO, ajustes, type ResultadoAjuste } from '../../api/ajuste
 import type { Motivo } from '../../api/catalogos';
 import type { RenglonStock } from '../../api/stock';
 import { useEnvio } from '../../api/useDatos';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import { Alert, Button, CantidadEnCajas, Dialog, Input, Select, cantidadLegible } from '../../ds';
 
 interface Props {
@@ -61,12 +62,13 @@ export function DialogoRecuento({ ubicacion, renglon, motivos, alCerrar, alRegis
   const [motivoId, setMotivoId] = useState(inicial(motivos, MOTIVO_RECUENTO));
   const [detalle, setDetalle] = useState('');
   const { guardando, error, enviar } = useEnvio();
+  const operacionStock = useOperacionStock();
   const diferencia = contado - renglon.cantidad;
   const nombre = `${renglon.bebida.nombre} ${renglon.bebida.presentacion}`;
 
   async function registrar() {
     const r: ResultadoAjuste | undefined = await enviar(() =>
-      ajustes.recuento({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidadContada: contado, motivoId: Number(motivoId), detalle }),
+      operacionStock({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidadContada: contado, motivoId: Number(motivoId), detalle }, ajustes.recuento),
     );
     if (!r) return;
     alRegistrar(r.registrado
@@ -101,13 +103,14 @@ export function DialogoRecuento({ ubicacion, renglon, motivos, alCerrar, alRegis
   );
 }
 
-/** Declarar rotura (UI-38): sale de la ubicación. Simple y sin castigo; si el saldo queda negativo, se avisa. */
+/** Declarar rotura (UI-38): sale de la ubicación. La cantidad debe estar disponible en la ubicación. */
 export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistrar }: Props) {
   const [cantidad, setCantidad] = useState(0);
   const motivo = motivos.find((m) => m.activo && m.ambito === 'AJUSTE' && m.nombre.trim().toLowerCase() === 'rotura');
   const [detalle, setDetalle] = useState('');
   const [falta, setFalta] = useState<string | undefined>();
   const { guardando, error, enviar } = useEnvio();
+  const operacionStock = useOperacionStock();
   const nombre = `${renglon.bebida.nombre} ${renglon.bebida.presentacion}`;
 
   async function declarar() {
@@ -117,11 +120,11 @@ export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistr
       return;
     }
     const r = await enviar(() =>
-      ajustes.rotura({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidad, motivoId: motivo.id, detalle }),
+      operacionStock({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidad, motivoId: motivo.id, detalle }, ajustes.rotura),
     );
     if (!r) return;
     const texto = `Rotura de ${nombre} registrada en ${ubicacion.nombre}: ${cantidadLegible(cantidad, renglon.bebida.unidadesPorBulto, renglon.bebida.unidad)}.`;
-    alRegistrar(r.avisoSaldoNegativo ? `${texto} El saldo quedó negativo: avisamos a Compras y Administración para que se registre lo que falta.` : texto);
+    alRegistrar(texto);
   }
 
   return (

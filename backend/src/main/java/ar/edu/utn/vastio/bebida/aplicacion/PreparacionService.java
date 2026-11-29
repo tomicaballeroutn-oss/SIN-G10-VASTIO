@@ -23,7 +23,7 @@ import ar.edu.utn.vastio.notificaciones.aplicacion.NotificacionService;
 import ar.edu.utn.vastio.notificaciones.dominio.TipoNotificacion;
 import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
-/** B5-04. Un traspaso por solicitud, sin órdenes, reservas ni entregas a barra. */
+/** Traspasos de preparación desde el depósito madre para un evento. */
 @Service
 @Transactional(readOnly = true)
 public class PreparacionService {
@@ -36,13 +36,15 @@ public class PreparacionService {
     private final OperacionEventoService operaciones;
     private final NotificacionService avisos;
     private final OrdenPreparacionRepository ordenes;
+    private final CompromisosStock compromisos;
     private final EntityManager em;
     private final Clock reloj;
 
     public PreparacionService(PreparacionRepository preparaciones, MovimientoStockRepository movimientos,
             MovimientoService motor, UbicacionRepository ubicaciones, BebidaRepository bebidas,
             ConsultaEventoService consultas, OperacionEventoService operaciones, NotificacionService avisos,
-            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj) {
+            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj, CompromisosStock compromisos) {
+        this.compromisos = compromisos;
         this.ordenes = ordenes;
         this.preparaciones = preparaciones;
         this.movimientos = movimientos;
@@ -63,15 +65,18 @@ public class PreparacionService {
     public record Circuito(Ubicacion barra, Ubicacion abastecimiento) { }
     /** {@code orden}: la orden de preparación vigente, como referencia (docs/sprints/sprint-4.md, decisión 25); null si no hay. */
     public record Pantalla(EventoOperativo evento, Ubicacion madre, List<Circuito> circuitos, List<Registrada> historial,
-            OrdenPreparacion orden) { }
+            OrdenPreparacion orden, Map<Long, Stock> stock) { }
+    public record Stock(BigDecimal fisico, BigDecimal comprometido, BigDecimal disponible) { }
 
     public Pantalla pantalla(long eventoId) {
         EventoOperativo evento = consultas.operativo(eventoId);
         List<Circuito> circuitos = ubicaciones.findByTipoAndSalonIdAndActivoTrue(TipoUbicacion.BARRA, evento.salonId())
                 .stream().sorted(Comparator.comparing(Ubicacion::getNombre)).map(b -> new Circuito(b, b.getAbastecimiento())).toList();
-        return new Pantalla(evento, ubicaciones.findFirstByTipoAndActivoTrue(TipoUbicacion.DEPOSITO).orElse(null), circuitos,
+        Ubicacion madre = ubicaciones.findFirstByTipoAndActivoTrue(TipoUbicacion.DEPOSITO).orElse(null);
+        return new Pantalla(evento, madre, circuitos,
                 preparaciones.findByEventoIdOrderByIdDesc(eventoId).stream().map(this::registrada).toList(),
-                ordenes.vigenteConRenglones(eventoId).orElse(null));
+                ordenes.vigenteConRenglones(eventoId).orElse(null),
+                madre == null ? Map.of() : stock(madre.getId(), eventoId));
     }
 
     @Transactional
@@ -112,20 +117,51 @@ public class PreparacionService {
             if (!activa) throw regla("BEBIDA_DADA_DE_BAJA", "%s está dada de baja. Sacala de la preparación.".formatted(b.descripcion()));
             porId.put(b.getId(), b);
         }
-        PreparacionEvento p = preparaciones.save(new PreparacionEvento(eventoId, barra, madre, destino, usuarioId,
-                OffsetDateTime.now(reloj), clave, huella));
-        List<String> negativos = new ArrayList<>();
+        var comprometido = compromisos.consultar(madre.getId(), eventoId).comprometido();
+        List<String> faltantes = new ArrayList<>();
+        List<String> conflictos = new ArrayList<>();
         for (Renglon r : datos.renglones()) {
-            var resultado = motor.registrar(MovimientoStock.preparacion(porId.get(r.bebidaId()), r.cantidad().setScale(2), p));
-            if (resultado.saldoOrigen().signum() < 0) negativos.add(porId.get(r.bebidaId()).descripcion());
+            Bebida bebida = porId.get(r.bebidaId());
+            BigDecimal fisico = motor.saldo(madre, r.bebidaId());
+            if (fisico.compareTo(r.cantidad()) < 0) {
+                faltantes.add(MovimientoService.faltante(bebida, fisico, r.cantidad()));
+                continue;
+            }
+            BigDecimal reservado = comprometido.getOrDefault(r.bebidaId(), BigDecimal.ZERO);
+            BigDecimal disponible = fisico.subtract(reservado).max(BigDecimal.ZERO);
+            if (r.cantidad().compareTo(disponible) > 0) {
+                conflictos.add("%s (%s botellas de otros eventos)".formatted(bebida.descripcion(),
+                        MovimientoService.cantidad(r.cantidad().subtract(disponible))));
+            }
         }
-        if (!negativos.isEmpty()) {
-            String mensaje = "Saldo negativo en %s después de preparar %s: %s. Falta registrar un movimiento."
-                    .formatted(madre.getNombre(), evento.nombre(), String.join(", ", negativos));
-            avisos.notificar(null, TipoNotificacion.ALERTA_STOCK, mensaje.length() > 255 ? mensaje.substring(0, 254) + "…" : mensaje,
+        if (!faltantes.isEmpty()) {
+            throw MovimientoService.stockInsuficiente(madre, String.join(" · ", faltantes));
+        }
+        String aviso = conflictos.isEmpty() ? null
+                : "Esta preparación afecta compromisos de otros eventos. " + String.join(" · ", conflictos) + ".";
+        PreparacionEvento p = preparaciones.save(new PreparacionEvento(eventoId, barra, madre, destino, usuarioId,
+                OffsetDateTime.now(reloj), clave, huella, aviso));
+        for (Renglon r : datos.renglones()) {
+            motor.registrar(MovimientoStock.preparacion(porId.get(r.bebidaId()), r.cantidad().setScale(2), p));
+        }
+        if (aviso != null) {
+            avisos.notificar(eventoId, TipoNotificacion.ALERTA_STOCK,
+                    aviso.length() > 255 ? aviso.substring(0, 254) + "…" : aviso,
                     usuarioId, List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
         }
         return new Resultado(registrada(p), false);
+    }
+
+    private Map<Long, Stock> stock(short origenId, long eventoId) {
+        var comprometido = compromisos.consultar(origenId, eventoId).comprometido();
+        Map<Long, Stock> stock = new HashMap<>();
+        comprometido.forEach((id, saldo) -> stock.put(id, new Stock(BigDecimal.ZERO, saldo, BigDecimal.ZERO)));
+        for (var saldo : bebidas.saldosDe(origenId)) {
+            BigDecimal reservado = comprometido.getOrDefault(saldo.getBebidaId(), BigDecimal.ZERO);
+            stock.put(saldo.getBebidaId(), new Stock(saldo.getCantidad(), reservado,
+                    saldo.getCantidad().subtract(reservado).max(BigDecimal.ZERO)));
+        }
+        return stock;
     }
 
     private Registrada registrada(PreparacionEvento p) {

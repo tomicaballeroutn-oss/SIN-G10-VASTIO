@@ -45,15 +45,12 @@ import ar.edu.utn.vastio.comun.errores.ProblemaException;
 import ar.edu.utn.vastio.comun.seguridad.UsuarioActual;
 import ar.edu.utn.vastio.configuracion.aplicacion.CatalogoService;
 import ar.edu.utn.vastio.configuracion.dominio.Salon;
-import ar.edu.utn.vastio.notificaciones.aplicacion.NotificacionService;
-import ar.edu.utn.vastio.notificaciones.dominio.TipoNotificacion;
-import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
 /**
  * Registrar salida a barra (UI-31), con el retiro adicional (docs/sprints/sprint-3-operacion.md, decisiones 3 a 7). El primer
  * retiro de un evento hacia una barra abre la entrega (SALIDA_BARRA); los siguientes son RETIRO_ADICIONAL sobre la misma.
  * Sale de la ubicación de abastecimiento de la barra o, como contingencia, del depósito madre. Opera a ciegas: nunca
- * devuelve el saldo del origen; si queda negativo, se acepta y se avisa a Compras y Administración.
+ * exige saldo físico suficiente en el origen de cada movimiento.
  */
 @Service
 @Transactional(readOnly = true)
@@ -63,7 +60,6 @@ public class EntregaService {
     private static final Set<String> OPERAN_CUALQUIER_EVENTO = Set.of("DIRECCION", "COORDINACION", "COMPRAS");
 
     /** Largo de {@code notificacion.mensaje}. */
-    private static final int LARGO_AVISO = 255;
 
     private static final Comparator<Bebida> POR_NOMBRE = Comparator.comparing(Bebida::getNombre, String.CASE_INSENSITIVE_ORDER)
             .thenComparing(Bebida::getPresentacion, String.CASE_INSENSITIVE_ORDER);
@@ -76,14 +72,13 @@ public class EntregaService {
     private final ConsultaEventoService eventos;
     private final StockService stock;
     private final CatalogoService catalogos;
-    private final NotificacionService notificaciones;
     private final OrdenPreparacionRepository ordenes;
     private final EntityManager entityManager;
     private final Clock reloj;
 
     public EntregaService(EntregaRepository entregas, UbicacionRepository ubicaciones, BebidaRepository bebidas,
             MovimientoStockRepository movimientos, MovimientoService movimientoService, ConsultaEventoService eventos,
-            StockService stock, CatalogoService catalogos, NotificacionService notificaciones, OrdenPreparacionRepository ordenes,
+            StockService stock, CatalogoService catalogos, OrdenPreparacionRepository ordenes,
             EntityManager entityManager, Clock reloj) {
         this.ordenes = ordenes;
         this.entityManager = entityManager;
@@ -95,7 +90,6 @@ public class EntregaService {
         this.eventos = eventos;
         this.stock = stock;
         this.catalogos = catalogos;
-        this.notificaciones = notificaciones;
         this.reloj = reloj;
     }
 
@@ -188,6 +182,20 @@ public class EntregaService {
         });
         OffsetDateTime momento = OffsetDateTime.now(reloj);
         Entrega entrega = entregas.findByEventoIdAndBarraId(eventoId, barraId).orElse(null);
+        if (entrega != null && !entrega.isAbierta()) {
+            throw ProblemaException.conflicto("ENTREGA_CERRADA",
+                    "La entrega a %s ya se cerró con la devolución: no admite más retiros.".formatted(barra.getNombre()));
+        }
+        List<String> faltantes = new ArrayList<>();
+        for (Renglon renglon : datos.renglones()) {
+            BigDecimal saldo = movimientoService.saldo(origen, renglon.bebidaId());
+            if (saldo.compareTo(renglon.cantidad()) < 0) {
+                faltantes.add(MovimientoService.faltante(porId.get(renglon.bebidaId()), saldo, renglon.cantidad()));
+            }
+        }
+        if (!faltantes.isEmpty()) {
+            throw MovimientoService.stockInsuficiente(origen, String.join(" · ", faltantes));
+        }
         TipoMovimiento tipo;
         if (entrega == null) {
             Entrega nueva = Entrega.abrir(eventoId, barra, quien.id(), momento);
@@ -196,27 +204,14 @@ public class EntregaService {
                     .ifPresent(o -> nueva.vincularOrden(o.getId()));
             entrega = entregas.save(nueva);
             tipo = TipoMovimiento.SALIDA_BARRA;
-        } else if (!entrega.isAbierta()) {
-            throw ProblemaException.conflicto("ENTREGA_CERRADA",
-                    "La entrega a %s ya se cerró con la devolución: no admite más retiros.".formatted(barra.getNombre()));
         } else {
             tipo = TipoMovimiento.RETIRO_ADICIONAL;
         }
-        List<String> negativos = new ArrayList<>();
         for (Renglon r : datos.renglones()) {
             Bebida bebida = porId.get(r.bebidaId());
             // Con la escala de la columna (numeric(10,2)): igual que si se leyera de la base.
-            var registrado = movimientoService.registrar(MovimientoStock.retiroABarra(tipo, bebida,
+            movimientoService.registrar(MovimientoStock.retiroABarra(tipo, bebida,
                     r.cantidad().setScale(2, RoundingMode.UNNECESSARY), origen, entrega, quien.id(), momento));
-            if (registrado.saldoOrigen().signum() < 0) {
-                negativos.add(bebida.descripcion());
-            }
-        }
-        if (!negativos.isEmpty()) {
-            notificaciones.notificar(null, TipoNotificacion.ALERTA_STOCK, recortar(
-                    "Saldo negativo en %s después de una salida a %s: %s. Falta registrar un movimiento."
-                            .formatted(origen.getNombre(), barra.getNombre(), String.join(", ", negativos))),
-                    quien.id(), List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
         }
         return pantalla(evento, barra, entrega);
     }
@@ -285,7 +280,7 @@ public class EntregaService {
         return new DevolucionRegistrada(pantalla(evento, barra, entrega), consumo, desdeTransicion);
     }
 
-    /** Lo que queda en la transición vuelve al madre. Nunca se rechaza por saldo (regla 5): si queda negativo, se avisa. */
+    /** Lo declarado en la transición vuelve al depósito madre si el saldo lo permite. */
     private List<Entregado> devolverTransicion(Ubicacion transicion, Ubicacion madre, List<Renglon> renglones, Entrega entrega,
             long usuarioId, OffsetDateTime momento) {
         List<Renglon> lista = renglones == null ? List.of() : renglones;
@@ -300,7 +295,6 @@ public class EntregaService {
                 .collect(Collectors.toMap(Bebida::getId, Function.identity()));
         Set<Long> vistas = new HashSet<>();
         List<Entregado> devuelto = new ArrayList<>();
-        List<String> negativos = new ArrayList<>();
         for (Renglon r : lista) {
             if (!vistas.add(r.bebidaId())) {
                 throw ProblemaException.reglaDeNegocio("BEBIDA_REPETIDA_EN_DEVOLUCION",
@@ -313,19 +307,10 @@ public class EntregaService {
             }
             BigDecimal cantidad = enBotellas(r.cantidad());
             if (cantidad.signum() > 0) {
-                var registrado = movimientoService.registrar(MovimientoStock.devolucion(bebida, cantidad, transicion, madre, entrega,
+                movimientoService.registrar(MovimientoStock.devolucion(bebida, cantidad, transicion, madre, entrega,
                         usuarioId, momento));
-                if (registrado.saldoOrigen().signum() < 0) {
-                    negativos.add(bebida.descripcion());
-                }
                 devuelto.add(new Entregado(bebida, cantidad));
             }
-        }
-        if (!negativos.isEmpty()) {
-            notificaciones.notificar(null, TipoNotificacion.ALERTA_STOCK, recortar(
-                    "Saldo negativo en %s después de una devolución: %s. Falta registrar un movimiento."
-                            .formatted(transicion.getNombre(), String.join(", ", negativos))),
-                    usuarioId, List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
         }
         return devuelto;
     }
@@ -497,7 +482,4 @@ public class EntregaService {
         return porId;
     }
 
-    private static String recortar(String mensaje) {
-        return mensaje.length() <= LARGO_AVISO ? mensaje : mensaje.substring(0, LARGO_AVISO - 1) + "…";
-    }
 }

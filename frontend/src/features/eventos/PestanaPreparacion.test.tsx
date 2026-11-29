@@ -21,16 +21,26 @@ const BEBIDA: Bebida = { id: 12, nombre: 'Fernet Branca', presentacion: '750 ml'
   unidad: { id: 1, nombre: 'Caja', esBotella: false }, unidadesPorBulto: 6, stockMinimo: null,
   codigos: [{ codigo: '17790000000016', unidades: 6 }], activo: true, fechaBaja: null };
 const PANTALLA: PantallaPreparacion = { evento: { id: 5, codigo: 'EV-5', nombre: 'Bruno y Martina', estado: 'CONFIRMADO' }, madre: MADRE,
-  circuitos: [{ barra: BARRA, abastecimiento: DESTINO, requierePreparacion: true }], historial: [], orden: null };
+  circuitos: [{ barra: BARRA, abastecimiento: DESTINO, requierePreparacion: true }], historial: [], orden: null,
+  stock: { 12: { fisico: 18, comprometido: 0, disponible: 18 } } };
 const PREPARACION: Preparacion = { id: 90, eventoId: 5, barra: BARRA, origen: MADRE, destino: DESTINO,
-  usuario: { id: 1, nombre: 'Tomi Compras' }, fechaHora: '2026-10-19T15:00:00-03:00',
+  usuario: { id: 1, nombre: 'Tomi Compras' }, fechaHora: '2026-10-19T15:00:00-03:00', avisoCompromisos: null,
   renglones: [{ bebidaId: 12, nombre: 'Fernet Branca', presentacion: '750 ml', unidad: 'Caja', unidadesPorBulto: 6, cantidad: 13 }] };
 
 function backend(roles: Rol[] = ['COMPRAS'], pantalla = PANTALLA, post?: (p: Pedido) => Response | Promise<Response>) {
-  return backendFalso(sesionDe(roles), (p) => {
+  let actual = pantalla;
+  return backendFalso(sesionDe(roles), async (p) => {
     if (p.ruta === '/eventos/5') return json(200, fichaDePrueba({ estado: 'CONFIRMADO' }));
     if (p.ruta === '/bebidas') return json(200, [BEBIDA, { ...BEBIDA, id: 13, nombre: 'Gin inactivo', activo: false }]);
-    if (p.ruta === '/eventos/5/preparaciones') return p.metodo === 'POST' ? (post?.(p) ?? json(201, PREPARACION)) : json(200, pantalla);
+    if (p.ruta === '/eventos/5/preparaciones') {
+      if (p.metodo === 'GET') return json(200, actual);
+      const respuesta = await (post?.(p) ?? json(201, PREPARACION));
+      if (respuesta.ok) {
+        const registrada = await respuesta.clone().json() as Preparacion;
+        actual = { ...actual, historial: [registrada], stock: { 12: { fisico: 5, comprometido: 0, disponible: 5 } } };
+      }
+      return respuesta;
+    }
     return undefined;
   });
 }
@@ -95,6 +105,30 @@ describe('B5-04 · preparación', () => {
     expect(llamadas[0][1]?.body).toEqual(llamadas[1][1]?.body);
     expect((llamadas[0][1]?.headers as Record<string,string>)['Idempotency-Key']).toEqual((llamadas[1][1]?.headers as Record<string,string>)['Idempotency-Key']);
   });
+  it('muestra los saldos y un rechazo por faltantes permite corregir la carga', async () => {
+    backend(['COMPRAS'], { ...PANTALLA, stock: { 12: { fisico: 9, comprometido: 3, disponible: 6 } } },
+      () => problema(422, 'STOCK_INSUFICIENTE', 'Fernet Branca: existente 9, solicitado 13, faltan 4 botellas.'));
+    const u = await cargar();
+    expect(screen.getByText(/Stock físico 9 · Comprometido 3 · Disponible 6/)).toBeVisible();
+    expect(screen.getByText('Faltan 4 botellas para este retiro.')).toBeVisible();
+    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(await screen.findByText(/existente 9, solicitado 13, faltan 4/)).toBeVisible();
+    expect(screen.queryByText(/No sabemos si la operación se confirmó/)).not.toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Volver a editar' }));
+    expect(screen.getByRole('group', { name: 'Cantidad de Fernet Branca' })).toBeVisible();
+  });
+
+  it('informa que el retiro usó stock comprometido y vuelve a consultar existencias', async () => {
+    const f = backend(['COMPRAS'], { ...PANTALLA, stock: { 12: { fisico: 18, comprometido: 10, disponible: 8 } } },
+      () => json(201, { ...PREPARACION, avisoCompromisos: 'Esta preparación afecta compromisos de otros eventos.' }));
+    const u = await cargar();
+    expect(screen.getByText('Esta preparación puede usar stock comprometido por otros eventos.')).toBeVisible();
+    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(await screen.findByText('Esta preparación afecta compromisos de otros eventos.')).toBeVisible();
+    await waitFor(() => expect(f.mock.calls.filter(([url, options]) =>
+      url.endsWith('/preparaciones') && options?.method === 'GET')).toHaveLength(2));
+  });
+
   it('permite volver a editar ante un rechazo confirmado', async () => {
     backend(['COMPRAS'], PANTALLA, () => problema(409, 'CIRCUITO_CAMBIADO', 'Cambió el circuito. Revisá la preparación.'));
     const u = await cargar(); await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));

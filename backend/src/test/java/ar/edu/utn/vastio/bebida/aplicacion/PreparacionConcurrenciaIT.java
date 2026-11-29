@@ -32,7 +32,7 @@ class PreparacionConcurrenciaIT {
     @Autowired TransactionTemplate transacciones;
     @Autowired AjusteService ajustes;
     @Autowired EntregaService entregas;
-    long evento, bebida, usuario;
+    long evento, otroEvento, bebida, usuario;
     short barra, destino;
     ExecutorService hilos;
     CountDownLatch aplicada, continuar;
@@ -45,7 +45,12 @@ class PreparacionConcurrenciaIT {
         destino=jdbc.queryForObject("INSERT INTO ubicacion(nombre,tipo,activo) VALUES (?,'TRANSICION',true) RETURNING ubicacion_id",Short.class,"Transición "+UUID.randomUUID());
         barra=jdbc.queryForObject("INSERT INTO ubicacion(nombre,tipo,activo,salon_id,ubicacion_abastecimiento_id) VALUES (?,'BARRA',true,1,?) RETURNING ubicacion_id",Short.class,"Barra "+UUID.randomUUID(),destino);
     }
-    Resultado preparar(String clave) { return preparaciones.registrar(evento,clave,new Datos(barra,destino,List.of(new Renglon(bebida,BigDecimal.valueOf(6)))),usuario); }
+    Resultado preparar(String clave) { return preparar(evento, clave); }
+    Resultado preparar(long eventoId, String clave) { return preparaciones.registrar(eventoId,clave,new Datos(barra,destino,List.of(new Renglon(bebida,BigDecimal.valueOf(6)))),usuario); }
+    void stock(int ubicacion, int cantidad) {
+        jdbc.update("INSERT INTO stock_ubicacion(ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (?,?,?,now())",
+                ubicacion, bebida, cantidad);
+    }
     <T> Future<T> ejecutar(Supplier<T> accion, CompletableFuture<Integer> pid, boolean retener) {
         return hilos.submit(() -> transacciones.execute(t -> {
             jdbc.execute("SET LOCAL statement_timeout='15s'");
@@ -69,17 +74,33 @@ class PreparacionConcurrenciaIT {
     }
     @ParameterizedTest @ValueSource(booleans={false,true})
     void preparacionesSimultaneas(boolean mismaClave) throws Exception {
-        var pidA=new CompletableFuture<Integer>(); var pidB=new CompletableFuture<Integer>();
-        var a=ejecutar(() -> preparar("uno"),pidA,true); esperar(aplicada);
-        var b=ejecutar(() -> preparar(mismaClave?"uno":"dos"),pidB,false);
-        bloqueado(pidA.get(10,TimeUnit.SECONDS),pidB.get(10,TimeUnit.SECONDS)); continuar.countDown();
-        assertThat(a.get(20,TimeUnit.SECONDS).repetida()).isFalse();
-        assertThat(b.get(20,TimeUnit.SECONDS).repetida()).isEqualTo(mismaClave);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM preparacion_evento WHERE evento_id=?",Integer.class,evento)).isEqualTo(mismaClave?1:2);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE evento_id=?",Integer.class,evento)).isEqualTo(mismaClave?1:2);
-        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,destino,bebida)).isEqualByComparingTo(mismaClave?"6":"12");
-        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",BigDecimal.class,bebida)).isEqualByComparingTo(mismaClave?"-6":"-12");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM notificacion WHERE usuario_origen_id=? AND tipo='ALERTA_STOCK'",Integer.class,usuario)).isEqualTo(mismaClave?1:2);
+        stock(1, 6);
+        if (!mismaClave) {
+            otroEvento = escenario.evento("avril", LocalDate.of(2036,3,3), "noche", "CONFIRMADO",
+                    personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otro evento concurrente");
+        }
+        var pidA = new CompletableFuture<Integer>();
+        var pidB = new CompletableFuture<Integer>();
+        var a = ejecutar(() -> preparar("uno"), pidA, true);
+        esperar(aplicada);
+        var b = ejecutar(() -> mismaClave ? preparar("uno") : preparar(otroEvento, "dos"), pidB, false);
+        bloqueado(pidA.get(10, TimeUnit.SECONDS), pidB.get(10, TimeUnit.SECONDS));
+        continuar.countDown();
+        assertThat(a.get(20, TimeUnit.SECONDS).repetida()).isFalse();
+        if (mismaClave) {
+            assertThat(b.get(20, TimeUnit.SECONDS).repetida()).isTrue();
+        } else {
+            assertThatThrownBy(() -> b.get(20, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(
+                    ProblemaException.class, e -> assertThat(e.getCodigo()).isEqualTo("STOCK_INSUFICIENTE"));
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM preparacion_evento WHERE evento_id IN (?,?)",
+                Integer.class, evento, otroEvento)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id=?",
+                Integer.class, bebida)).isOne();
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",
+                BigDecimal.class, destino, bebida)).isEqualByComparingTo("6");
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",
+                BigDecimal.class, bebida)).isEqualByComparingTo("0");
     }
     @Test void cambioDeEstadoDuranteLaEsperaSeVuelveAValidar() throws Exception {
         var pidA=new CompletableFuture<Integer>(); var pidB=new CompletableFuture<Integer>();
@@ -98,7 +119,8 @@ class PreparacionConcurrenciaIT {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE evento_id=?",Integer.class,evento)).isZero();
     }
     @ParameterizedTest @ValueSource(booleans={false,true})
-    void recuentoYPreparacionCompartenElBloqueoSinFilaPrevia(boolean primeroPreparacion) throws Exception {
+    void recuentoYPreparacionCompartenElBloqueo(boolean primeroPreparacion) throws Exception {
+        if (primeroPreparacion) stock(1, 6);
         Supplier<Object> prep=() -> preparar("uno");
         Supplier<Object> recuento=() -> ajustes.registrarRecuento(new AjusteService.DatosAjuste((short)1,bebida,BigDecimal.TEN,(short)12,null),usuario);
         var pidA=new CompletableFuture<Integer>(); var pidB=new CompletableFuture<Integer>();
@@ -111,6 +133,8 @@ class PreparacionConcurrenciaIT {
     }
     @ParameterizedTest @ValueSource(booleans={false,true})
     void retiroYPreparacionConservanLosSaldos(boolean primeroPreparacion) throws Exception {
+        stock(1, 6);
+        if (!primeroPreparacion) stock(destino, 4);
         jdbc.update("UPDATE evento SET estado='EN_CURSO' WHERE evento_id=?",evento);
         Supplier<Object> prep=() -> preparar("uno");
         Supplier<Object> retiro=() -> entregas.retirar(evento,barra,new EntregaService.DatosRetiro(false,
@@ -121,15 +145,16 @@ class PreparacionConcurrenciaIT {
         var b=ejecutar(primeroPreparacion?retiro:prep,pidB,false);
         bloqueado(pidA.get(10,TimeUnit.SECONDS),pidB.get(10,TimeUnit.SECONDS)); continuar.countDown();
         a.get(20,TimeUnit.SECONDS); b.get(20,TimeUnit.SECONDS);
-        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,destino,bebida)).isEqualByComparingTo("2");
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,destino,bebida)).isEqualByComparingTo(primeroPreparacion ? "2" : "6");
         assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,barra,bebida)).isEqualByComparingTo("4");
     }
     @Test void rollbackIncluyeCabeceraSaldosMovimientosYAlertas() {
+        stock(1, 6);
         assertThatThrownBy(() -> transacciones.executeWithoutResult(t -> { preparar("rollback"); throw new IllegalStateException("fallo posterior"); }))
                 .hasMessage("fallo posterior");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM preparacion_evento WHERE evento_id=?",Integer.class,evento)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE evento_id=?",Integer.class,evento)).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM stock_ubicacion WHERE bebida_id=?",Integer.class,bebida)).isZero();
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE bebida_id=?",BigDecimal.class,bebida)).isEqualByComparingTo("6");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notificacion WHERE usuario_origen_id=?",Integer.class,usuario)).isZero();
         assertThat(preparar("rollback").repetida()).isFalse();
     }
@@ -142,11 +167,11 @@ class PreparacionConcurrenciaIT {
             jdbc.update("DELETE FROM movimiento_stock WHERE evento_id=?",evento);
             jdbc.update("DELETE FROM movimiento_stock WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM entrega WHERE evento_id=?",evento);
-            jdbc.update("DELETE FROM preparacion_evento WHERE evento_id=?",evento);
+            jdbc.update("DELETE FROM preparacion_evento WHERE evento_id IN (?,?)",evento,otroEvento);
             jdbc.update("DELETE FROM stock_ubicacion WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM bebida WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM ubicacion WHERE ubicacion_id IN (?,?)",barra,destino);
-            jdbc.update("WITH borrado AS (DELETE FROM evento WHERE evento_id=? RETURNING cliente_id,unidad_id), clientes AS (DELETE FROM cliente WHERE cliente_id IN (SELECT cliente_id FROM borrado)) DELETE FROM unidad_comercializable WHERE unidad_id IN (SELECT unidad_id FROM borrado)",evento);
+            jdbc.update("WITH borrado AS (DELETE FROM evento WHERE evento_id IN (?,?) RETURNING cliente_id,unidad_id), clientes AS (DELETE FROM cliente WHERE cliente_id IN (SELECT cliente_id FROM borrado)) DELETE FROM unidad_comercializable WHERE unidad_id IN (SELECT unidad_id FROM borrado)",evento,otroEvento);
         });
     }
 }

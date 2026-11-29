@@ -84,7 +84,7 @@ public class OrdenPreparacionController {
 
         @AssertTrue(message = "Hay una bebida repetida.")
         public boolean isSinRepetidos() {
-            return renglones == null || renglones.stream().map(AjusteRenglon::bebidaId).distinct().count() == renglones.size();
+            return renglones == null || renglones.stream().filter(Objects::nonNull).map(AjusteRenglon::bebidaId).distinct().count() == renglones.size();
         }
 
         Map<Long, BigDecimal> retirar() {
@@ -106,8 +106,8 @@ public class OrdenPreparacionController {
     @GetMapping("/eventos/{eventoId}/orden-preparacion")
     @Operation(summary = "Orden de preparación del evento", description = """
             La vigente o, si no hay, la última (cerrada o descartada); null si el evento nunca tuvo. Por bebida, lo
-            sugerido, lo que se va a retirar y lo comprometido por las órdenes vigentes de otros eventos de los próximos
-            15 días, en botellas. Dice de dónde salió la sugerencia y si cambiaron los asistentes.""")
+            sugerido, lo solicitado y pendiente, el saldo físico, lo comprometido por otras órdenes confirmadas,
+            lo disponible y el faltante, en botellas.""")
     public OrdenResponse consultar(@PathVariable long eventoId, @AuthenticationPrincipal Jwt jwt) {
         return respuesta(ordenes.consultar(eventoId), UsuarioActual.de(jwt));
     }
@@ -158,7 +158,7 @@ public class OrdenPreparacionController {
     @PostMapping("/eventos/{eventoId}/orden-preparacion/confirmacion")
     @PreAuthorize(Permisos.GESTIONAR_ORDEN)
     @Operation(summary = "Confirmar orden de preparación", description = """
-            La orden Sugerida o Modificada queda Confirmada: ya no se edita y la salida a barra se vincula a ella.""")
+            La orden Sugerida o Modificada queda Confirmada. Se informan faltantes sin mover mercadería.""")
     @ApiResponse(responseCode = "409", description = "ORDEN_MODIFICADA: otra persona la cambió en el medio")
     @ApiResponse(responseCode = "422", description = "ORDEN_CONFIRMADA o estado del evento que no lo permite")
     public OrdenResponse confirmar(@PathVariable long eventoId, @Valid @RequestBody VersionRequest pedido,

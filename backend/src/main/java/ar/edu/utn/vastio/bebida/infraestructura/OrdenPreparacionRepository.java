@@ -36,6 +36,12 @@ public interface OrdenPreparacionRepository extends JpaRepository<OrdenPreparaci
         return eventoIds.isEmpty() ? List.of() : vigentes(eventoIds, EstadoOrden.VIGENTES);
     }
 
+    @Query("""
+            select distinct o from OrdenPreparacion o join fetch o.renglones
+            where o.origen.id = :origenId and o.estado = :estado and o.eventoId <> :eventoId
+            """)
+    List<OrdenPreparacion> compromisos(short origenId, EstadoOrden estado, long eventoId);
+
     /** La última del evento, vigente o no (una cerrada se sigue consultando). */
     Optional<OrdenPreparacion> findFirstByEventoIdOrderByIdDesc(long eventoId);
 }

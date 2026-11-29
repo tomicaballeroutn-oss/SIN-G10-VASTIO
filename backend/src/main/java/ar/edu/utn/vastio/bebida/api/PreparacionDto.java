@@ -25,12 +25,12 @@ public final class PreparacionDto {
     }
     public record CircuitoResponse(UbicacionResumen barra, UbicacionResumen abastecimiento, boolean requierePreparacion) { }
     public record Response(long id, long eventoId, UbicacionResumen barra, UbicacionResumen origen,
-            UbicacionResumen destino, Persona usuario, OffsetDateTime fechaHora, List<RenglonResponse> renglones) {
+            UbicacionResumen destino, Persona usuario, OffsetDateTime fechaHora, List<RenglonResponse> renglones, String avisoCompromisos) {
         static Response de(Registrada r, Map<Long, String> nombres) {
             var p = r.preparacion();
             return new Response(p.getId(), p.getEventoId(), UbicacionResumen.de(p.getBarra()), UbicacionResumen.de(p.getOrigen()),
                     UbicacionResumen.de(p.getDestino()), new Persona(p.getUsuarioId(), nombres.getOrDefault(p.getUsuarioId(), "")),
-                    p.getFechaHora(), r.renglones().stream().map(RenglonResponse::de).toList());
+                    p.getFechaHora(), r.renglones().stream().map(RenglonResponse::de).toList(), p.getAvisoCompromisos());
         }
     }
     /** Lo que dice la orden de preparación vigente de una bebida, en botellas: referencia, no se precarga. */
@@ -46,12 +46,12 @@ public final class PreparacionDto {
         }
     }
     public record PantallaResponse(EventoResumen evento, UbicacionResumen madre, List<CircuitoResponse> circuitos,
-            List<Response> historial, OrdenReferencia orden) {
+            List<Response> historial, OrdenReferencia orden, Map<Long, Stock> stock) {
         static PantallaResponse de(Pantalla p, Map<Long, String> nombres) {
             return new PantallaResponse(EventoResumen.de(p.evento()), p.madre() == null ? null : UbicacionResumen.de(p.madre()),
                     p.circuitos().stream().map(c -> new CircuitoResponse(UbicacionResumen.de(c.barra()), UbicacionResumen.de(c.abastecimiento()),
                             c.abastecimiento().isActivo() && c.abastecimiento().getTipo() == ar.edu.utn.vastio.bebida.dominio.TipoUbicacion.TRANSICION)).toList(),
-                    p.historial().stream().map(r -> Response.de(r, nombres)).toList(), OrdenReferencia.de(p.orden()));
+                    p.historial().stream().map(r -> Response.de(r, nombres)).toList(), OrdenReferencia.de(p.orden()), p.stock());
         }
     }
 }

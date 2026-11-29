@@ -38,7 +38,7 @@ class AjusteServiceTest {
     private final MovimientoService movimientoService = mock(MovimientoService.class);
     private final CatalogoService catalogos = mock(CatalogoService.class);
     private final NotificacionService notificaciones = mock(NotificacionService.class);
-    private final AjusteService ajustes = new AjusteService(ubicaciones, bebidas, movimientos, movimientoService, catalogos, notificaciones);
+    private final AjusteService ajustes = new AjusteService(ubicaciones, bebidas, movimientos, movimientoService, catalogos);
     private final Ubicacion ubicacion = mock(Ubicacion.class);
     private final Bebida bebida = mock(Bebida.class);
 

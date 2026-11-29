@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Motivo } from '../../api/catalogos';
 import { _reiniciarCliente } from '../../api/cliente';
 import type { Existencias, UbicacionConsultable } from '../../api/stock';
-import { backendFalso, json, montar, pedidos, sesionDe, type Pedido } from '../../test/backendFalso';
+import { backendFalso, json, montar, pedidos, problema, sesionDe, type Pedido } from '../../test/backendFalso';
 
 const FERNET = { id: 1, nombre: 'Fernet Branca', presentacion: '750 ml', tipo: 'Destilado', unidad: 'Caja', unidadesPorBulto: 6, activo: true };
 const UBICACIONES: UbicacionConsultable[] = [{ ubicacion: { id: 4, nombre: 'Barra Santa Bárbara', tipo: 'BARRA' } }];
@@ -28,6 +28,7 @@ function backend({ metodo, ruta, cuerpo }: Pedido) {
   }
   if (metodo === 'POST' && ruta === '/ajustes/rotura') {
     const { cantidad } = cuerpo as { cantidad: number };
+    if (cantidad > 10) return problema(422, 'STOCK_INSUFICIENTE', 'Stock insuficiente. Ajustá las cantidades o registrá un ingreso.');
     return json(200, { registrado: true, movimientoId: 2, tipo: 'MERMA', saldoAnterior: 10, saldo: 10 - cantidad, diferencia: -cantidad, avisoSaldoNegativo: 10 - cantidad < 0 });
   }
   return undefined;
@@ -78,7 +79,7 @@ describe('UI-38 · ajuste de stock', () => {
     expect(await screen.findByText('El recuento de Fernet Branca 750 ml coincide con el saldo: no hay nada para registrar.')).toBeInTheDocument();
   });
 
-  it('una rotura que deja saldo negativo avisa que se le contó a Compras y Administración', async () => {
+  it('una rotura superior al saldo mantiene el formulario abierto con el error', async () => {
     const fetchMock = backendFalso(sesionDe(['COMPRAS']), backend);
     const persona = userEvent.setup();
     montar('/existencias');
@@ -94,7 +95,7 @@ describe('UI-38 · ajuste de stock', () => {
     await persona.type(within(dialogo).getByRole('textbox', { name: /Detalle/ }), 'Se cayó un cajón');
     await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
 
-    expect(await screen.findByText(/El saldo quedó negativo: avisamos a Compras y Administración/)).toBeInTheDocument();
+    expect(await screen.findByText(/Stock insuficiente. Ajustá las cantidades/)).toBeInTheDocument();
     expect(pedidos(fetchMock).find((p) => p.ruta === '/ajustes/rotura')?.cuerpo).toEqual({
       ubicacionId: 4, bebidaId: 1, cantidad: 12, motivoId: 11, detalle: 'Se cayó un cajón',
     });

@@ -143,7 +143,7 @@ describe('B5-04 · preparación', () => {
     [0, 409, 'ESTADO_NO_PERMITE'],
     [500, 409, 'CIRCUITO_CAMBIADO'],
     [500, 422, 'BEBIDA_DADA_DE_BAJA'],
-  ])('recupera la edición sin perder cantidades después de %s y %s %s', async (primero, status, codigo) => {
+  ])('conserva la misma preparación tras una respuesta incierta %s y un rechazo %s %s', async (primero, status, codigo) => {
     let numero = 0;
     const f = backend(['COMPRAS'], PANTALLA, () => {
       if (++numero === 1) {
@@ -157,21 +157,17 @@ describe('B5-04 · preparación', () => {
     await screen.findByText(/No sabemos si la operación se confirmó/);
     await u.click(screen.getByRole('button', { name: 'Recuperar preparación' }));
     await screen.findByText('La preparación no se registró.');
-    expect(screen.queryByText(/No sabemos si la operación se confirmó/)).not.toBeInTheDocument();
-    await u.click(screen.getByRole('button', { name: 'Volver a editar' }));
-    const grupo = screen.getByRole('group', { name: 'Cantidad de Fernet Branca' });
-    expect(within(grupo).getAllByRole('textbox').map((x) => (x as HTMLInputElement).value)).toEqual(['2', '1']);
-    await u.click(within(grupo).getAllByRole('button', { name: 'Sumar 1' })[1]);
-    await u.click(screen.getByRole('button', { name: 'Revisar preparación' }));
-    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(screen.getByText(/No sabemos si la operación se confirmó/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Volver a editar' })).toBeDisabled();
+    await u.click(screen.getByRole('button', { name: 'Recuperar preparación' }));
     await screen.findByText('Preparación registrada en Transición Avril.');
     const posts = f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST');
     const clave = (i: number) => (posts[i][1]?.headers as Record<string, string>)['Idempotency-Key'];
     expect(posts).toHaveLength(3);
     expect(clave(0)).toBe(clave(1));
     expect(posts[0][1]?.body).toBe(posts[1][1]?.body);
-    expect(clave(2)).not.toBe(clave(0));
-    expect(JSON.parse(String(posts[2][1]?.body)).renglones[0].cantidad).toBe(14);
+    expect(clave(2)).toBe(clave(0));
+    expect(posts[2][1]?.body).toBe(posts[0][1]?.body);
   });
   it.each([[403, 'SIN_PERMISO'], [409, 'CLAVE_REUTILIZADA'], [409, 'DESCONOCIDO'], [500, 'ERROR_INTERNO']])(
     'mantiene la operación incierta ante %s %s sin crear otra clave', async (status, codigo) => {

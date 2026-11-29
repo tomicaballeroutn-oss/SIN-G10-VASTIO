@@ -27,11 +27,20 @@ test('recupera una merma después de perder la respuesta, cerrar y recargar', as
   }
   expect(await saldo()).toBe(10);
 
-  await page.goto('/login');
-  await page.getByLabel('Usuario', { exact: true }).fill(nombreUsuario);
-  await page.getByLabel('Contraseña', { exact: true }).fill(contrasena!);
-  await page.getByRole('button', { name: 'Ingresar' }).click();
-  await page.waitForURL((url) => !url.pathname.endsWith('/login'));
+  async function ingresar(usuario: string, clave: string) {
+    await page.goto('/login');
+    await page.getByLabel('Usuario', { exact: true }).fill(usuario);
+    await page.getByLabel('Contraseña', { exact: true }).fill(clave);
+    await page.getByRole('button', { name: 'Ingresar' }).click();
+    await page.waitForURL((url) => !url.pathname.endsWith('/login'));
+  }
+  async function salir() {
+    const cerrar = page.getByRole('button', { name: 'Cerrar sesión', exact: true });
+    if (!(await cerrar.isVisible())) await page.getByRole('button', { name: 'Más', exact: true }).click();
+    await cerrar.click();
+    await page.waitForURL((url) => url.pathname.endsWith('/login'));
+  }
+  await ingresar(nombreUsuario, contrasena!);
   await page.goto('/existencias');
   async function abrir() {
     await page.getByRole('combobox', { name: 'Ubicación' }).selectOption('1');
@@ -58,6 +67,18 @@ test('recupera una merma después de perder la respuesta, cerrar y recargar', as
   await expect(dialogo.getByText(/No pudimos comunicarnos/)).toBeVisible();
   expect(await saldo()).toBe(9);
   await dialogo.getByRole('button', { name: 'Cancelar' }).click();
+  if (process.env.E2E_DEMO_CONTRASENA && nombreUsuario !== 'nicolas.herrera') {
+    await salir();
+    await ingresar('nicolas.herrera', process.env.E2E_DEMO_CONTRASENA);
+    await page.goto('/existencias');
+    const otraCuenta = await abrir();
+    await expect(otraCuenta.getByRole('button', { name: 'Recuperar rotura' })).toHaveCount(0);
+    await expect(page.getByText(/Operaciones de stock pendientes/)).toHaveCount(0);
+    await otraCuenta.getByRole('button', { name: 'Cancelar' }).click();
+    await salir();
+    await ingresar(nombreUsuario, contrasena!);
+    await page.goto('/existencias');
+  }
   await page.reload();
   const reabierto = await abrir();
   await reabierto.getByRole('button', { name: 'Recuperar rotura' }).click();

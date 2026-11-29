@@ -47,7 +47,7 @@ Las cinco rutas requieren Idempotency-Key. Las primeras cuatro responden HTTP 40
 | ID | Causa raíz | Solución aplicada | Archivos modificados | Regresión y evidencia verificable | Resultado y estado |
 | --- | --- | --- | --- | --- | --- |
 | B1 | El reintento recuperaba la respuesta antes del control de jornada y salón. | Autorizar el retiro antes de responder desde el registro idempotente. El acceso a la devolución pendiente conserva su propia regla. Los demás endpoints aplican los perfiles vigentes del controlador. | EntregaController.java, EntregaService.java, OperacionStockIdempotente.java, SalidaBarraIT.java | SalidaBarraIT.laRecuperacionDelRetiroRespetaLaJornadaActual verifica la pérdida de acceso y la conservación del saldo. | Verificado. HTTP 403 tras perder el acceso y saldo sin un segundo descuento. |
-| B2 | Las claves vivían en memoria y se perdían al desmontar el formulario. | Guardar antes de enviar por persona, recurso y tipo. Recuperar la carga original con la misma clave. Conservar la identidad del intento al renovar el token. | useOperacionStock.ts, cliente.ts, ajustes.ts, entregas.ts, inventarioInicial.ts, preparaciones.ts, DialogosAjuste.tsx, PaginaBarra.tsx, SeccionCargaInicial.tsx, PestanaPreparacion.tsx, AjusteStock.test.tsx, useOperacionStock.test.tsx, cliente.test.ts, PestanaPreparacion.test.tsx y merma-idempotente.spec.ts | merma-idempotente.spec.ts comprueba cierre y recarga con la misma clave y cuerpo. Los tests de cliente, ajustes, preparación y del hook cubren cambio de cuenta, aislamiento y rechazos. | Verificado. Saldo 10 → 9 → 9, misma clave y cuerpo, y aislamiento entre cuentas, recursos y operaciones. |
+| B2 | La clave se perdía al desmontar el formulario. La persistencia inicial no registraba otros envíos en curso y dependía de que el recurso siguiera visible. | Persistir los envíos aún inciertos por cuenta, tipo y recurso. Reutilizar la misma clave y carga en cualquier recuperación. Mostrar los pendientes en un panel independiente. | operacionesStock.ts, useOperacionStock.ts, OperacionesPendientes.tsx, Layout.tsx y las pruebas de regresión indicadas abajo. | Vitest cubre respuestas fuera de orden e identidad. Playwright cruza dos pestañas, cierra y recarga, cambia de cuenta y recupera una bebida ausente de Existencias. | Verificado. Concurrencia 10 → 9 y merma en barra 1 → 0 con recuperación y un solo descuento. |
 | B3 | La devolución usaba el saldo agregado de la transición. | Derivar la atribución del historial por evento y bebida. Bajo el bloqueo, exigir pertenencia al evento y saldo físico libre de atribuciones ajenas. El retiro desde transición también protege las atribuciones ajenas. | EntregaService.java, MovimientoStockRepository.java, DevolucionIT.java, DevolucionSaldoNegativoIT.java, PreparacionConcurrenciaIT.java | DevolucionSaldoNegativoIT comprueba rollback y que B conserva sus seis botellas. PreparacionConcurrenciaIT comprueba la espera efectiva de la devolución mientras B prepara. | Verificado. Devolución ajena rechazada con HTTP 422, rollback de la entrega y seis botellas de B conservadas. |
 | B4 | El retiro directo verificaba el físico sin medir el impacto sobre compromisos. | Compartir el cálculo de preparación y retiro directo. Coordinar las escrituras de órdenes y el retiro con el bloqueo del depósito. Emitir un aviso y notificar a Compras en la misma transacción. | CompromisosStock.java, EntregaService.java, EntregaDto.java, OrdenPreparacionService.java, PreparacionService.java, SalidaBarraIT.java, PreparacionConcurrenciaIT.java, entregas.ts, PaginaBarra.tsx | SalidaBarraIT verifica 12 físicas, 10 comprometidas, retiro de 4, saldo 8 y un aviso de 2 botellas tras reintentar. PreparacionConcurrenciaIT verifica que un ajuste concurrente de la orden se tome en cuenta. | Verificado. Saldo 8 y un aviso a Compras por 2 botellas, incluso al repetir la clave. |
 | NB1 | Se reutilizaba la tasa redondeada del informe de consumo. | Aplicar asistencia, margen y redondeo al bulto a partir del numerador y denominador originales. | SugerenciaOrden.java, OrdenPreparacionIT.java | OrdenPreparacionIT.conservaLaPrecisionHistoricaHastaElRedondeoAlBulto verifica 201 botellas, 2.009 asistentes históricos, 60 previstos, margen 0 y caja de seis. | Verificado. La sugerencia resultante es de 12 botellas. |
@@ -71,11 +71,11 @@ La suite completa de Maven `verify` aprobó 69 pruebas unitarias y 1.010 de inte
 
 ## Verificación del frontend
 
-En Node 24.22.3, ESLint y el build de producción finalizaron correctamente. Vitest ejecutó la suite completa con 696 pruebas aprobadas en 72 archivos.
+En Node 24.22.3, ESLint y el build de producción finalizaron correctamente. Vitest ejecutó la suite completa con 699 pruebas aprobadas en 72 archivos después de resolver B2.
 
 ## Verificación con Playwright
 
-Pasaron seis pruebas en Chrome contra el JAR de la rama y PostgreSQL real, tres en escritorio y tres en móvil emulado. Además del flujo de preparación y la confirmación con faltantes, la prueba de merma observó 10 → 9 → 9 tras perder la respuesta, cerrar el diálogo y recargar. Los dos envíos tuvieron la misma clave y el mismo cuerpo.
+En la primera resolución pasaron seis pruebas en Chrome contra el JAR de la rama y PostgreSQL real, tres en escritorio y tres en móvil emulado. Además del flujo de preparación y la confirmación con faltantes, la prueba de merma observó 10 → 9 → 9 tras perder la respuesta, cerrar el diálogo y recargar. Los dos envíos tuvieron la misma clave y el mismo cuerpo.
 
 ## Verificación de migración y conservación de datos
 
@@ -95,4 +95,61 @@ La base conservó una merma histórica con saldo −4. Con V22 la ruta rechazó 
 
 El `main` remoto comprobado es `db58c8d06486e1d07e452bd8d429c03e6035b902`. Es ancestro de la rama `fix/69-validacion-orden-preparacion-stock`. La simulación con `git merge-tree --write-tree` produce el mismo árbol de la rama verificada, sin conflictos. El commit se registra localmente en esa rama.
 
-**Veredicto. APTO CON OBSERVACIONES NO BLOQUEANTES.** La actualización requiere coordinar frontend y backend, y cotejar las integraciones externas registradas en el entorno de despliegue.
+
+
+## Resolución definitiva de B2
+
+La segunda auditoría dejó B2 abierto sobre `8a3534e683537cedac715762f0123828b1a9d14e`. En la reproducción concurrente, la primera respuesta 422 borraba el pendiente, aunque el segundo envío todavía podía confirmar. Después de perder la respuesta de una merma confirmada, otro envío obtenía una clave nueva y el saldo terminaba en 8. En barra, una merma que dejaba el saldo en cero sacaba la bebida de Existencias y ocultaba su botón de recuperación.
+
+### Protocolo de recuperación
+
+- El registro local conserva la clave y el cuerpo, acotados por cuenta, tipo y recurso. Cada envío se anota de forma persistente antes de salir. Web Locks serializa las lecturas y escrituras del registro entre pestañas.
+- Un rechazo conocido descarta únicamente ese envío. El registro se puede retirar por rechazo cuando se descartaron todos los envíos. Una respuesta perdida, un cierre de pestaña y un reintento con permisos insuficientes conservan la incertidumbre. Un éxito confirma la clave y permite cerrar el registro. Las respuestas tardías solo pueden actualizar el registro de su propia clave.
+- El backend conserva el contrato existente. Un rechazo de negocio puede volver a evaluarse con la misma clave, por ejemplo tras reponer stock. Registrar cada rechazo como terminal en el servidor cambiaría ese comportamiento. La clave persistente permite recuperar una confirmación aunque ya no haya una pestaña con el envío original.
+- El panel **Operaciones de stock pendientes** está en las pantallas con sesión. Permite recuperar recuento, rotura, retiro, carga inicial y preparación sin depender del listado de existencias. La interfaz filtra por cuenta y perfil. Cada ruta aplica sus permisos vigentes y recibe el recurso, cuerpo y clave originales.
+- Los registros del formato anterior se leen como potencialmente enviados. La versión necesita almacenamiento local y Web Locks en un contexto compatible. Si el navegador no puede garantizar la coordinación, el cliente conserva el pendiente y evita un envío sin registro. El proceso de despliegue requiere recargar las pestañas de la versión anterior.
+- Si una respuesta permanece desconocida y el servidor sigue rechazando la recuperación por cambios de permisos, configuración o saldo, el intento puede seguir pendiente. Esto evita reemplazar una identidad que podría corresponder a un commit ya efectuado. Borrar los datos del sitio elimina el registro local.
+
+| Zona | Archivos |
+| --- | --- |
+| Registro y consumidores | operacionesStock.ts y useOperacionStock.ts. Recuento, rotura, retiro, carga inicial y preparación usan el protocolo compartido. |
+| Acceso independiente | OperacionesPendientes.tsx, Layout.tsx y layout.css. |
+| Regresión | useOperacionStock.test.tsx, PestanaPreparacion.test.tsx, setup.ts, merma-concurrente.spec.ts y merma-idempotente.spec.ts. |
+
+### Evidencias anteriores y posteriores
+
+La auditoría anterior confirmó en Chrome y PostgreSQL el doble descuento con dos pestañas y el pendiente sin acceso al pasar de una botella a cero en barra. Las regresiones cubren el rechazo superpuesto, el orden inverso de las respuestas, la pérdida de confirmación, el cierre de la pestaña, la recarga, el cambio de cuenta y una nueva operación legítima con clave distinta. La verificación de backend conserva los mismos fuentes y migraciones de `8a3534e`.
+
+El pase focalizado final aprobó diez pruebas con Chrome y PostgreSQL 17.11, cinco en escritorio y cinco en móvil emulado. La carrera produjo 9 botellas a partir de 10 y la merma en barra se recuperó con saldo 0 y la misma clave. Una prueba adicional hizo dos mermas nuevas legítimas de una y dos botellas, con dos claves y dos asientos. Su saldo fue 10 → 9 → 7.
+
+El SHA exacto del commit que contiene esta resolución se obtiene con `git log -1 --format=%H -- docs/operacion/correccion-69.md`.
+
+## Comparación de las 32 fallas de Playwright
+
+Se ejecutó el Playwright de cada rama contra sus propios servicios. Ambos circuitos restauraron el mismo respaldo V21, cargaron el mismo fixture de consumo y usaron Chrome, los mismos perfiles, los mismos tamaños y un trabajador por proceso. Cada una de las 32 fallas de la segunda auditoría se reprodujo en el main remoto db58c8d con la misma causa. Las filas con dos tamaños cuentan como dos ejecuciones.
+
+| Caso en e2e | Proyectos | Evidencia coincidente en main | Clasificación |
+| --- | --- | --- | --- |
+| bloqueos.spec.ts 5 · bloqueos: conflicto, registro con responsable, agenda y desbloqueo con API simulada | Escritorio, Teléfono | Formato de fecha visible | Preexistente |
+| consulta-consumo.spec.ts 9 · Administración consulta desde la ficha y el detalle coincide con el backend | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| estadisticas-consumo.spec.ts 17 · consulta real, filtros, ceros, período inválido y tablas adaptables | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| estadisticas-consumo.spec.ts 60 · error de red permite reintentar contra el backend real | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| estadisticas-consumo.spec.ts 73 · la vendedora no accede por enlace directo | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| fechas-estadisticas.spec.ts 8 · una fecha incompleta se rechaza y una fecha vacía intencional permite consultar | Escritorio, Teléfono | Fecha transmitida en consulta | Preexistente |
+| fechas-estadisticas.spec.ts 8 · una fecha imposible se rechaza y una fecha vacía intencional permite consultar | Escritorio, Teléfono | Fecha transmitida en consulta | Preexistente |
+| login.spec.ts 8 · login incorrecto muestra el aviso y no entra | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| login.spec.ts 20 · Dirección inicia sesión, ve su menú, sigue con sesión al recargar y cierra sesión | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| objetivo-sprint-1.spec.ts 38 · dos vendedoras van por la misma fecha: entra una sola y la seña la deja firme | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| objetivo-sprint-2.spec.ts 42 · un evento señado llega a Confirmado con su legajo y Compras se entera | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| objetivo-sprint-3-operacion.spec.ts 63 · la noche del evento: en curso, salida y retiro, devolución, realizado, cierre y remanente en la barra | Escritorio | Contraseña ambigua | Preexistente |
+| objetivo-sprint-3.spec.ts 26 · una bebida nueva entra al depósito, se ve en Existencias y se corrige con un recuento | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| proveedores-eliminados.spec.ts 6 · catálogo e inventario funcionan sin pantalla ni solicitudes de proveedores | Escritorio, Teléfono | Contraseña ambigua | Preexistente |
+| reporte-ocupacion.spec.ts 14 · reporte, filtros e impresión con API simulada para DIRECCION | Escritorio, Teléfono | Selector Salón ausente | Preexistente |
+| reporte-ocupacion.spec.ts 14 · reporte, filtros e impresión con API simulada para COORDINACION | Escritorio, Teléfono | Selector Salón ausente | Preexistente |
+| filtros.spec.ts 57 · Agenda resalta sin ocultar ocupación ni ampliar el detalle ajeno | Teléfono | Leyenda móvil Disponible | Preexistente |
+
+En main se registraron 59 aprobadas, 34 fallidas y una omisión prevista. A las 32 anteriores se agregaron los dos casos de la versión anterior de preparación manual, también por el selector ambiguo de contraseña. La primera corrida de la rama detectó además una colisión de directorios de artefactos de Playwright y un nombre accesible que impedía al test seleccionar el botón nuevo. La corrida definitiva usa directorios de resultados separados e incluye el nombre accesible corregido.
+
+La suite general definitiva de la rama ejecutó 102 casos. Terminó con 69 aprobados, las mismas 32 fallas de la tabla y la omisión prevista de la operación del Sprint 3 en móvil. El cotejo por archivo, caso, proyecto y causa no encontró fallas nuevas respecto de las reproducidas en main. Los casos de la corrección y el pase focalizado aprobaron.
+
+**Veredicto — APTO CON OBSERVACIONES NO BLOQUEANTES.** B2 quedó verificado con stock real y las siete correcciones anteriores se conservaron. Las fallas preexistentes de Playwright quedan documentadas por separado. Para desplegar, se mantiene el corte coordinado de clientes y la recarga de las pestañas que aún estén en la versión anterior.

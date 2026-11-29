@@ -68,6 +68,7 @@ export interface Entrega {
   aDevolver: BebidaParaRetiro[];
   /** Con la entrega abierta y una barra abastecida por una transición: las bebidas que hay ahí. */
   enTransicion: BebidaParaRetiro[];
+  avisoCompromisos?: string | null;
 }
 
 export interface DatosRetiro {
@@ -104,8 +105,8 @@ export interface Devolucion {
 export const entregas = {
   jornada: () => api<EventoDeLaJornada[]>('/entregas/jornada'),
   pantalla: (eventoId: number, barraId: number) => api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}`),
-  retirar: (eventoId: number, barraId: number, datos: DatosRetiro, clave: string) =>
-    api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}/retiros`, { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave } }),
+  retirar: (eventoId: number, barraId: number, datos: DatosRetiro, clave: string, usuarioId?: number) =>
+    api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}/retiros`, { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
   devolver: (eventoId: number, barraId: number, datos: DatosDevolucion) =>
     api<Devolucion>(`/eventos/${eventoId}/entregas/${barraId}/devolucion`, { metodo: 'POST', cuerpo: datos }),
 };

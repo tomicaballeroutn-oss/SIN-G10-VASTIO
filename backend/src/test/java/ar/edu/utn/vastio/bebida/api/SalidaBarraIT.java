@@ -9,6 +9,7 @@ import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -201,6 +202,73 @@ class SalidaBarraIT {
             else assertThat(recibida).isEqualTo(respuesta);
         }
         assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("42");
+    }
+
+    @Test
+    void losCuatroPedidosDelClienteAnteriorRequierenClaveYSonNoMutantesSiFalta() throws Exception {
+        var pedidos = List.of(
+                post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL)
+                        .content("{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":1}]}".formatted(ron)),
+                post("/api/v1/ajustes/recuento")
+                        .content("{\"ubicacionId\":1,\"bebidaId\":%d,\"cantidadContada\":1,\"motivoId\":12}".formatted(ron)),
+                post("/api/v1/ajustes/rotura")
+                        .content("{\"ubicacionId\":1,\"bebidaId\":%d,\"cantidad\":1,\"motivoId\":11}".formatted(ron)),
+                put("/api/v1/inventario-inicial/{id}", DEPOSITO)
+                        .content("{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":1}]}".formatted(ron)));
+        String token = personas.bearer(RolCodigo.COMPRAS);
+        for (var pedido : pedidos) {
+            mvc.perform(pedido.header(HttpHeaders.AUTHORIZATION, token).contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("48");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id=?", Integer.class, ron)).isZero();
+    }
+
+    @Test
+    void laRecuperacionDelRetiroRespetaLaJornadaActual() throws Exception {
+        String ruta = "/api/v1/eventos/{id}/entregas/{barra}/retiros";
+        String token = personas.bearer(RolCodigo.BARRA);
+        String cuerpo = "{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":6}]}".formatted(ron);
+        var confirmacion = post(ruta, evento, BARRA_AVRIL).header(HttpHeaders.AUTHORIZATION, token)
+                .header("Idempotency-Key", "retiro-de-la-jornada").contentType(MediaType.APPLICATION_JSON).content(cuerpo);
+        mvc.perform(confirmacion).andExpect(status().isCreated());
+
+        ahora(JORNADA.plusDays(2).atTime(22, 0));
+        mvc.perform(confirmacion).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.retiros").doesNotExist());
+        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("42");
+    }
+
+    @Test
+    void detectaDosBotellasComprometidasEnRetiroDirectoSinDuplicarElAviso() throws Exception {
+        var compras = personas.de(RolCodigo.COMPRAS);
+        long otro = escenario.evento("avril", JORNADA.plusDays(1), "noche", "CONFIRMADO",
+                vendedora, planner, "Evento con compromiso");
+        long orden = jdbc.queryForObject("""
+                INSERT INTO orden_preparacion(evento_id,estado,ubicacion_origen_id,fuente)
+                VALUES (?,'CONFIRMADA',1,'SIN_DATOS') RETURNING orden_id""", Long.class, otro);
+        jdbc.update("""
+                INSERT INTO detalle_orden_preparacion(orden_id,bebida_id,cantidad_sugerida,cantidad_a_retirar)
+                VALUES (?,?,10,10)""", orden, ron);
+        saldo(DEPOSITO, ron, -36);
+        int transicion = crearTransicion("Transición del retiro directo");
+        jdbc.update("UPDATE ubicacion SET ubicacion_abastecimiento_id=?, permite_retiro_directo=true WHERE ubicacion_id=?",
+                transicion, BARRA_AVRIL);
+        entityManager.clear();
+        var retirar = post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL)
+                .header(HttpHeaders.AUTHORIZATION, personas.bearer(compras))
+                .header("Idempotency-Key", "retiro-con-compromiso").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"directo\":true,\"renglones\":[{\"bebidaId\":%d,\"cantidad\":4}]}".formatted(ron));
+
+        for (int intento = 0; intento < 2; intento++) {
+            mvc.perform(retirar).andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.avisoCompromisos", containsString("afecta compromisos")));
+        }
+        assertThat(saldoDe(DEPOSITO, ron)).isEqualByComparingTo("8");
+        assertThat(jdbc.queryForList("""
+                SELECT n.mensaje FROM notificacion n JOIN notificacion_destinatario d USING(notificacion_id)
+                WHERE n.evento_id = ? AND n.tipo = 'ALERTA_STOCK' AND d.usuario_id = ?
+                """, String.class, evento, compras.getId())).singleElement().asString().contains("2 botellas");
     }
 
     @Test

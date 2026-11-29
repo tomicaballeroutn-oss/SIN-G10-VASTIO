@@ -54,7 +54,10 @@ public class SugerenciaOrden {
     }
 
     /** Botellas por asistente de cada bebida y de dónde salieron. */
-    record Tasas(FuenteSugerencia fuente, int eventosBase, Map<Bebida, BigDecimal> porBebida) {
+    record Tasa(BigDecimal consumo, long asistentes) {
+    }
+
+    record Tasas(FuenteSugerencia fuente, int eventosBase, Map<Bebida, Tasa> porBebida) {
     }
 
     /**
@@ -64,7 +67,7 @@ public class SugerenciaOrden {
         Tasas tasas = tasas(tipoEventoId);
         short margen = (short) parametros.entero(ParametroClave.MARGEN_ORDEN_PORCENTAJE);
         Map<Bebida, BigDecimal> cantidades = new LinkedHashMap<>();
-        tasas.porBebida().forEach((bebida, tasa) -> cantidades.put(bebida, cajasCompletas(bebida, tasa, asistentes, margen)));
+        tasas.porBebida().forEach((bebida, tasa) -> cantidades.put(bebida, cajasCompletas(bebida, tasa.consumo(), tasa.asistentes(), asistentes, margen)));
         return new Sugerencia(tasas.fuente(), tasas.eventosBase(), asistentes, margen, cantidades);
     }
 
@@ -78,7 +81,7 @@ public class SugerenciaOrden {
                 .toList();
         if (!cargadas.isEmpty()) {
             return new Tasas(FuenteSugerencia.PROPORCIONES, 0, ordenadas(cargadas.stream()
-                    .collect(Collectors.toMap(ProporcionConsumo::getBebida, ProporcionConsumo::getBotellasPorAsistente))));
+                    .collect(Collectors.toMap(ProporcionConsumo::getBebida, p -> new Tasa(p.getBotellasPorAsistente(), 1)))));
         }
         Resultado general = estadisticas.consultar(new Filtros(null, null, null, null, null));
         if (general.resumen().eventosConInvitadosValidos() > 0) {
@@ -88,18 +91,19 @@ public class SugerenciaOrden {
     }
 
     private Tasas historico(FuenteSugerencia fuente, Resultado resultado) {
-        Map<Long, BigDecimal> porId = resultado.porBebida().stream()
-                .filter(b -> b.activo() && b.medidas().porInvitadoRegistrado() != null
-                        && b.medidas().porInvitadoRegistrado().signum() > 0)
-                .collect(Collectors.toMap(EstadisticaConsumoService.PorBebida::bebidaId, b -> b.medidas().porInvitadoRegistrado()));
+        Map<Long, Tasa> porId = resultado.porBebida().stream()
+                .filter(b -> b.activo() && b.medidas().invitadosRegistrados() > 0
+                        && b.medidas().consumoConInvitadosValidos().signum() > 0)
+                .collect(Collectors.toMap(EstadisticaConsumoService.PorBebida::bebidaId,
+                        b -> new Tasa(b.medidas().consumoConInvitadosValidos(), b.medidas().invitadosRegistrados())));
         Map<Long, Bebida> entidades = bebidas.findAllById(porId.keySet()).stream()
                 .collect(Collectors.toMap(Bebida::getId, Function.identity()));
         return new Tasas(fuente, (int) resultado.resumen().eventosConInvitadosValidos(), ordenadas(porId.entrySet().stream()
                 .collect(Collectors.toMap(e -> entidades.get(e.getKey()), Map.Entry::getValue))));
     }
 
-    private static Map<Bebida, BigDecimal> ordenadas(Map<Bebida, BigDecimal> tasas) {
-        Map<Bebida, BigDecimal> ordenadas = new LinkedHashMap<>();
+    private static Map<Bebida, Tasa> ordenadas(Map<Bebida, Tasa> tasas) {
+        Map<Bebida, Tasa> ordenadas = new LinkedHashMap<>();
         tasas.entrySet().stream().sorted(Map.Entry.comparingByKey(POR_NOMBRE))
                 .forEach(e -> ordenadas.put(e.getKey(), e.getValue()));
         return ordenadas;
@@ -107,12 +111,16 @@ public class SugerenciaOrden {
 
     /** Botellas por asistente × asistentes × (1 + margen), hacia arriba a cajas completas, en botellas. */
     static BigDecimal cajasCompletas(Bebida bebida, BigDecimal tasa, Integer asistentes, short margen) {
+        return cajasCompletas(bebida, tasa, 1, asistentes, margen);
+    }
+
+    static BigDecimal cajasCompletas(Bebida bebida, BigDecimal consumo, long asistentesHistoricos, Integer asistentes, short margen) {
         if (asistentes == null || asistentes <= 0) {
             return BigDecimal.ZERO;
         }
-        BigDecimal botellas = tasa.multiply(BigDecimal.valueOf(asistentes))
-                .multiply(BigDecimal.valueOf(100L + margen)).divide(BigDecimal.valueOf(100));
+        BigDecimal numerador = consumo.multiply(BigDecimal.valueOf(asistentes)).multiply(BigDecimal.valueOf(100L + margen));
         BigDecimal porBulto = BigDecimal.valueOf(Math.max(1, bebida.getUnidadesPorBulto()));
-        return botellas.divide(porBulto, 0, RoundingMode.CEILING).multiply(porBulto);
+        BigDecimal denominador = BigDecimal.valueOf(asistentesHistoricos).multiply(BigDecimal.valueOf(100)).multiply(porBulto);
+        return numerador.divide(denominador, 0, RoundingMode.CEILING).multiply(porBulto);
     }
 }

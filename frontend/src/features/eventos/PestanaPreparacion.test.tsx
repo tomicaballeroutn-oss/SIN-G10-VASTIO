@@ -44,7 +44,10 @@ function backend(roles: Rol[] = ['COMPRAS'], pantalla = PANTALLA, post?: (p: Ped
     return undefined;
   });
 }
-beforeEach(() => _reiniciarCliente());
+beforeEach(() => {
+  localStorage.clear();
+  _reiniciarCliente();
+});
 
 it('muestra la orden de preparación como referencia, sin precargarla', async () => {
   backend(['COMPRAS'], { ...PANTALLA, orden: { estado: 'CONFIRMADA', renglones: [
@@ -221,7 +224,7 @@ describe('B5-04 · preparación', () => {
     await cargar();
     const boton = screen.getByRole('button', { name: 'Registrar preparación' });
     act(() => { fireEvent.click(boton); fireEvent.click(boton); });
-    expect(f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST')).toHaveLength(1);
+    await waitFor(() => expect(f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST')).toHaveLength(1));
     await act(async () => { resolver(json(201, PREPARACION)); });
     await screen.findByText('Preparación registrada en Transición Avril.');
   });

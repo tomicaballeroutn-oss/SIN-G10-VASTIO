@@ -85,7 +85,8 @@ public class EntregaController {
         UsuarioActual quien = UsuarioActual.de(jwt);
         try {
             return idempotencia.ejecutar("retiro/" + eventoId + "/" + barraId, quien.id(), clave, pedido, EntregaResponse.class,
-                    () -> respuesta(entregas.retirar(eventoId, barraId, pedido.datos(), quien)));
+                    () -> respuesta(entregas.retirar(eventoId, barraId, pedido.datos(), quien)),
+                    () -> entregas.autorizarRetiro(eventoId, barraId, quien));
         } catch (ProblemaException ex) {
             throw stockSegunPerfil(quien, ex);
         }

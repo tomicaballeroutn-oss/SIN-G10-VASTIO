@@ -280,7 +280,13 @@ class DevolucionIT {
     void loQueQuedaEnLaTransicionVuelveAlDepositoMadre() throws Exception {
         int transicion = crearTransicion("Transición Avril");
         jdbc.update("UPDATE ubicacion SET ubicacion_abastecimiento_id = ? WHERE ubicacion_id = ?", transicion, BARRA_AVRIL);
-        saldo(transicion, ron, 24);
+        saldo(DEPOSITO, ron, 24);
+        mvc.perform(post("/api/v1/eventos/{id}/preparaciones", evento)
+                        .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS))
+                        .header("Idempotency-Key", "preparacion-para-devolver").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"barraId\":%d,\"destinoId\":%d,\"renglones\":[{\"bebidaId\":%d,\"cantidad\":24}]}"
+                                .formatted(BARRA_AVRIL, transicion, ron)))
+                .andExpect(status().isCreated());
         retirar(ron, 12); // sale de la transición: quedan 12 ahí
 
         pedir(get("/api/v1/eventos/{id}/entregas/{barra}", evento, BARRA_AVRIL), RolCodigo.BARRA)

@@ -33,6 +33,7 @@ export interface Sesion {
 export type EventoSesion = { tipo: 'iniciada'; sesion: Sesion } | { tipo: 'renovada'; sesion: Sesion } | { tipo: 'vencida' } | { tipo: 'cerrada' };
 
 let tokenAcceso: string | null = null;
+let usuarioDelToken: number | null = null;
 let renovacionEnCurso: Promise<Sesion> | null = null;
 const suscriptores = new Set<(evento: EventoSesion) => void>();
 
@@ -49,6 +50,7 @@ function avisar(evento: EventoSesion) {
 
 export interface Opciones {
   cabeceras?: Record<string, string>;
+  usuarioId?: number;
   metodo?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   cuerpo?: unknown;
   /** false en el reintento, para no entrar en bucle. */
@@ -82,7 +84,10 @@ export function nombreDeArchivo(disposicion: string | null): string | null {
  * Un cuerpo FormData (archivos) viaja tal cual; el resto, como JSON.
  */
 async function pedir(ruta: string, opciones: Opciones, aceptar: string): Promise<Response> {
-  const { metodo = 'GET', cuerpo, renovarSiVence = true } = opciones;
+  const { metodo = 'GET', cuerpo, renovarSiVence = true, usuarioId } = opciones;
+  if (usuarioId !== undefined && usuarioDelToken !== usuarioId) {
+    throw new ProblemaApi(401, 'SESION_CAMBIO', 'Cambió la sesión', 'Volvé a ingresar con la cuenta que inició la operación.');
+  }
   const formulario = cuerpo instanceof FormData;
   const headers: Record<string, string> = { ...opciones.cabeceras, Accept: aceptar };
   if (cuerpo !== undefined && !formulario) headers['Content-Type'] = 'application/json';
@@ -116,12 +121,14 @@ export function renovarSesion(): Promise<Sesion> {
     renovacionEnCurso = api<Sesion>('/auth/refresh', { metodo: 'POST' })
       .then((sesion) => {
         tokenAcceso = sesion.tokenAcceso;
+        usuarioDelToken = sesion.usuario.id;
         avisar({ tipo: 'renovada', sesion });
         return sesion;
       })
       .catch((error: unknown) => {
         if (error instanceof ProblemaApi && error.status === 401) {
           tokenAcceso = null;
+          usuarioDelToken = null;
           avisar({ tipo: 'vencida' });
         }
         throw error;
@@ -136,12 +143,14 @@ export function renovarSesion(): Promise<Sesion> {
 export async function iniciarSesion(nombreUsuario: string, contrasena: string): Promise<Sesion> {
   const sesion = await api<Sesion>('/auth/login', { metodo: 'POST', cuerpo: { nombreUsuario, contrasena } });
   tokenAcceso = sesion.tokenAcceso;
+  usuarioDelToken = sesion.usuario.id;
   avisar({ tipo: 'iniciada', sesion });
   return sesion;
 }
 
 export async function cerrarSesion(): Promise<void> {
   tokenAcceso = null;
+  usuarioDelToken = null;
   try {
     await api<void>('/auth/logout', { metodo: 'POST' });
   } finally {
@@ -155,6 +164,7 @@ export async function cerrarSesion(): Promise<void> {
  */
 export async function vencerSesion(): Promise<void> {
   tokenAcceso = null;
+  usuarioDelToken = null;
   try {
     await api<void>('/auth/logout', { metodo: 'POST' });
   } catch {
@@ -167,6 +177,7 @@ export async function vencerSesion(): Promise<void> {
 /** Solo para tests. */
 export function _reiniciarCliente() {
   tokenAcceso = null;
+  usuarioDelToken = null;
   renovacionEnCurso = null;
   suscriptores.clear();
 }

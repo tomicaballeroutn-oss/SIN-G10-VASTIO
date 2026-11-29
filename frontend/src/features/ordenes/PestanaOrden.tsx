@@ -179,7 +179,7 @@ function ContenidoOrden({ consulta, tipoEvento, alCambiar }: {
           alCerrar={() => setDialogo(null)}
           alConfirmar={() => void hacer(() => ordenes.confirmar(evento.id, orden.version), 'Orden confirmada. La salida a barra queda vinculada a ella.')}
         >
-          <p>Confirmar compromete lo pendiente del pedido. El stock físico se descuenta cuando registrás el retiro.</p>
+          <p>Confirmar deja la orden lista para la salida a barra. El stock físico se descuenta cuando registrás el retiro.</p>
           {faltantes.length > 0 && <Alert tone="warning" title="Podés confirmar con faltantes">
             <ul>{faltantes.map((r) => <li key={r.bebidaId}>{r.nombre} {r.presentacion} · faltan {legible(r, r.faltante)}</li>)}</ul>
           </Alert>}

@@ -2,8 +2,10 @@ package ar.edu.utn.vastio.bebida.aplicacion;
 
 import static org.assertj.core.api.Assertions.*;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.LockSupport;
@@ -18,6 +20,7 @@ import ar.edu.utn.vastio.*;
 import ar.edu.utn.vastio.bebida.aplicacion.PreparacionService.*;
 import ar.edu.utn.vastio.bebida.aplicacion.BebidaService.DatosBebida;
 import ar.edu.utn.vastio.comun.errores.ProblemaException;
+import ar.edu.utn.vastio.comun.seguridad.UsuarioActual;
 import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
 /** Retiene commits y comprueba con pg_blocking_pids la espera efectiva entre operaciones. */
@@ -32,6 +35,8 @@ class PreparacionConcurrenciaIT {
     @Autowired TransactionTemplate transacciones;
     @Autowired AjusteService ajustes;
     @Autowired EntregaService entregas;
+    @Autowired OrdenPreparacionService ordenes;
+    @Autowired Clock reloj;
     long evento, otroEvento, bebida, usuario;
     short barra, destino;
     ExecutorService hilos;
@@ -148,6 +153,65 @@ class PreparacionConcurrenciaIT {
         assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,destino,bebida)).isEqualByComparingTo(primeroPreparacion ? "2" : "6");
         assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",BigDecimal.class,barra,bebida)).isEqualByComparingTo("4");
     }
+    @Test void devolucionEsperaLaPreparacionDelOtroEventoYConservaSuAtribucion() throws Exception {
+        stock(1, 6);
+        stock(destino, 2);
+        jdbc.update("UPDATE evento SET estado='EN_CURSO' WHERE evento_id=?", evento);
+        otroEvento = escenario.evento("avril", LocalDate.of(2036, 3, 3), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otro evento en transición");
+        var comprador = new UsuarioActual(usuario, java.util.Set.of("COMPRAS"));
+        entregas.retirar(evento, barra, new EntregaService.DatosRetiro(false,
+                List.of(new EntregaService.Renglon(bebida, BigDecimal.valueOf(2)))), comprador);
+
+        var pidPreparacion = new CompletableFuture<Integer>();
+        var pidDevolucion = new CompletableFuture<Integer>();
+        var preparacion = ejecutar(() -> preparar(otroEvento, "preparacion-otro"), pidPreparacion, true);
+        esperar(aplicada);
+        var devolucion = ejecutar(() -> entregas.devolver(evento, barra, new EntregaService.DatosDevolucion(
+                List.of(new EntregaService.RenglonDevolucion(bebida, BigDecimal.ONE, BigDecimal.ZERO)),
+                List.of(new EntregaService.Renglon(bebida, BigDecimal.ONE))), comprador), pidDevolucion, false);
+        bloqueado(pidPreparacion.get(10, TimeUnit.SECONDS), pidDevolucion.get(10, TimeUnit.SECONDS));
+        continuar.countDown();
+        preparacion.get(20, TimeUnit.SECONDS);
+        assertThatThrownBy(() -> devolucion.get(20, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(
+                ProblemaException.class, e -> assertThat(e.getCodigo()).isEqualTo("DEVOLUCION_FUERA_DEL_EVENTO"));
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",
+                BigDecimal.class, destino, bebida)).isEqualByComparingTo("6");
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=? AND bebida_id=?",
+                BigDecimal.class, barra, bebida)).isEqualByComparingTo("2");
+        assertThat(jdbc.queryForObject("SELECT estado FROM entrega WHERE evento_id=?", String.class, evento)).isEqualTo("ABIERTA");
+    }
+
+    @Test void retiroDirectoEsperaElAjusteDeUnaOrdenVigenteYAdvierteConElCompromisoActual() throws Exception {
+        stock(1, 12);
+        jdbc.update("UPDATE evento SET estado='EN_CURSO' WHERE evento_id=?", evento);
+        jdbc.update("UPDATE ubicacion SET permite_retiro_directo=true WHERE ubicacion_id=?", barra);
+        otroEvento = escenario.evento("avril", LocalDate.now(reloj).plusDays(11), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Orden que cambia durante el retiro");
+        long orden = jdbc.queryForObject("""
+                INSERT INTO orden_preparacion(evento_id,estado,ubicacion_origen_id,fuente)
+                VALUES (?,'SUGERIDA',1,'SIN_DATOS') RETURNING orden_id""", Long.class, otroEvento);
+        jdbc.update("""
+                INSERT INTO detalle_orden_preparacion(orden_id,bebida_id,cantidad_sugerida,cantidad_a_retirar)
+                VALUES (?,?,6,6)""", orden, bebida);
+        int version = jdbc.queryForObject("SELECT version FROM orden_preparacion WHERE orden_id=?", Integer.class, orden);
+        var comprador = new UsuarioActual(usuario, java.util.Set.of("COMPRAS"));
+        var pidAjuste = new CompletableFuture<Integer>();
+        var pidRetiro = new CompletableFuture<Integer>();
+        var ajuste = ejecutar(() -> ordenes.ajustar(otroEvento, version, Map.of(bebida, BigDecimal.TEN), comprador), pidAjuste, true);
+        esperar(aplicada);
+        var retiro = ejecutar(() -> entregas.retirar(evento, barra, new EntregaService.DatosRetiro(true,
+                List.of(new EntregaService.Renglon(bebida, BigDecimal.valueOf(4)))), comprador), pidRetiro, false);
+        bloqueado(pidAjuste.get(10, TimeUnit.SECONDS), pidRetiro.get(10, TimeUnit.SECONDS));
+        continuar.countDown();
+        ajuste.get(20, TimeUnit.SECONDS);
+        assertThat(retiro.get(20, TimeUnit.SECONDS).avisoCompromisos()).contains("afecta compromisos");
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id=1 AND bebida_id=?",
+                BigDecimal.class, bebida)).isEqualByComparingTo("8");
+        assertThat(jdbc.queryForObject("SELECT mensaje FROM notificacion WHERE evento_id=? AND tipo='ALERTA_STOCK'", String.class, evento))
+                .contains("2 botellas");
+    }
+
     @Test void rollbackIncluyeCabeceraSaldosMovimientosYAlertas() {
         stock(1, 6);
         assertThatThrownBy(() -> transacciones.executeWithoutResult(t -> { preparar("rollback"); throw new IllegalStateException("fallo posterior"); }))
@@ -162,12 +226,14 @@ class PreparacionConcurrenciaIT {
         continuar.countDown(); hilos.shutdown(); assertThat(hilos.awaitTermination(25,TimeUnit.SECONDS)).isTrue();
         transacciones.executeWithoutResult(t -> {
             jdbc.execute("SET LOCAL session_replication_role=replica");
-            jdbc.update("DELETE FROM notificacion_destinatario WHERE notificacion_id IN (SELECT notificacion_id FROM notificacion WHERE usuario_origen_id=?)",usuario);
-            jdbc.update("DELETE FROM notificacion WHERE usuario_origen_id=?",usuario);
+            jdbc.update("DELETE FROM notificacion_destinatario WHERE notificacion_id IN (SELECT notificacion_id FROM notificacion WHERE usuario_origen_id=? OR evento_id=?)",usuario,evento);
+            jdbc.update("DELETE FROM notificacion WHERE usuario_origen_id=? OR evento_id=?",usuario,evento);
             jdbc.update("DELETE FROM movimiento_stock WHERE evento_id=?",evento);
             jdbc.update("DELETE FROM movimiento_stock WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM entrega WHERE evento_id=?",evento);
             jdbc.update("DELETE FROM preparacion_evento WHERE evento_id IN (?,?)",evento,otroEvento);
+            jdbc.update("DELETE FROM detalle_orden_preparacion WHERE orden_id IN (SELECT orden_id FROM orden_preparacion WHERE evento_id=?)", otroEvento);
+            jdbc.update("DELETE FROM orden_preparacion WHERE evento_id=?", otroEvento);
             jdbc.update("DELETE FROM stock_ubicacion WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM bebida WHERE bebida_id=?",bebida);
             jdbc.update("DELETE FROM ubicacion WHERE ubicacion_id IN (?,?)",barra,destino);

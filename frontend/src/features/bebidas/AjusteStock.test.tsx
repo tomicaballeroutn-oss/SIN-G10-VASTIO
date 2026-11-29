@@ -35,6 +35,7 @@ function backend({ metodo, ruta, cuerpo }: Pedido) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   _reiniciarCliente();
 });
 
@@ -110,6 +111,41 @@ describe('UI-38 · ajuste de stock', () => {
     await persona.click(within(dialogo).getAllByRole('button', { name: 'Sumar 1' })[0]);
     await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
     expect(pedidos(fetchMock).find((p) => p.ruta === '/ajustes/rotura')?.cuerpo).toMatchObject({ motivoId: 80 });
+  });
+
+  it('recupera una rotura confirmada con respuesta perdida después de cerrar el diálogo', async () => {
+    let saldo = 10;
+    const respuestas = new Map<string, object>();
+    const fetchMock = backendFalso(sesionDe(['COMPRAS']), (p) => {
+      if (p.ruta !== '/ajustes/rotura') return backend(p);
+      const init = fetchMock.mock.calls.at(-1)?.[1];
+      const clave = new Headers(init?.headers).get('Idempotency-Key')!;
+      const previa = respuestas.get(clave);
+      if (previa) return json(200, previa);
+      const { cantidad } = p.cuerpo as { cantidad: number };
+      const saldoAnterior = saldo;
+      saldo -= cantidad;
+      respuestas.set(clave, { registrado: true, tipo: 'MERMA', saldoAnterior, saldo, diferencia: -cantidad });
+      throw new TypeError('Respuesta perdida');
+    });
+    const persona = userEvent.setup();
+    montar('/existencias');
+    const dialogo = await abrir(persona, 'Declarar rotura');
+    await persona.click(within(dialogo).getAllByRole('button', { name: 'Sumar 1' })[1]);
+    await persona.type(within(dialogo).getByRole('textbox', { name: /Detalle/ }), 'Una botella');
+    await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
+    await within(dialogo).findByText(/No pudimos comunicarnos/);
+    expect(saldo).toBe(9);
+    await persona.click(within(dialogo).getByRole('button', { name: 'Cancelar' }));
+    const reabierto = await abrir(persona, 'Declarar rotura');
+    await persona.click(within(reabierto).getByRole('button', { name: 'Recuperar rotura' }));
+    await screen.findByText(/Rotura de Fernet Branca 750 ml registrada/);
+
+    const intentos = fetchMock.mock.calls.filter(([ruta]) => ruta.endsWith('/ajustes/rotura'));
+    expect(intentos).toHaveLength(2);
+    expect(intentos[0][1]?.body).toBe(intentos[1][1]?.body);
+    expect(respuestas.size).toBe(1);
+    expect(saldo).toBe(9);
   });
 
   it.each(['ausente', 'inactivo', 'renombrado', 'otro ámbito'])('no declara rotura si el motivo está %s', async (caso) => {

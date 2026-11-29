@@ -59,7 +59,7 @@ public final class OrdenDto {
         }
     }
 
-    /** {@code comprometido}: lo pendiente de las órdenes confirmadas de otros eventos del mismo depósito. */
+    /** {@code comprometido}: lo pendiente de otras órdenes vigentes del depósito, desde hoy hasta dentro de 15 días inclusive. */
     public record RenglonOrden(long bebidaId, String nombre, String presentacion, String unidad, short unidadesPorBulto,
             boolean activa, BigDecimal sugerida, BigDecimal aRetirar, BigDecimal comprometido, BigDecimal fisico, BigDecimal disponible, BigDecimal pendiente, BigDecimal faltante) {
         static RenglonOrden de(Renglon r) {

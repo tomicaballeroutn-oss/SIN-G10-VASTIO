@@ -106,7 +106,7 @@ public class OrdenPreparacionController {
     @GetMapping("/eventos/{eventoId}/orden-preparacion")
     @Operation(summary = "Orden de preparación del evento", description = """
             La vigente o, si no hay, la última (cerrada o descartada); null si el evento nunca tuvo. Por bebida, lo
-            sugerido, lo solicitado y pendiente, el saldo físico, lo comprometido por otras órdenes confirmadas,
+            sugerido, lo solicitado y pendiente, el saldo físico, lo comprometido por otras órdenes vigentes de los próximos 15 días,
             lo disponible y el faltante, en botellas.""")
     public OrdenResponse consultar(@PathVariable long eventoId, @AuthenticationPrincipal Jwt jwt) {
         return respuesta(ordenes.consultar(eventoId), UsuarioActual.de(jwt));

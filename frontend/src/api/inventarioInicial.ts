@@ -19,6 +19,6 @@ export interface CargaInicial {
 
 export const inventarioInicial = {
   consultar: (ubicacionId: number) => api<CargaInicial>(`/inventario-inicial/${ubicacionId}`),
-  guardar: (ubicacionId: number, renglones: RenglonCarga[], clave: string) =>
-    api<CargaInicial>(`/inventario-inicial/${ubicacionId}`, { metodo: 'PUT', cuerpo: { renglones }, cabeceras: { 'Idempotency-Key': clave } }),
+  guardar: (ubicacionId: number, renglones: RenglonCarga[], clave: string, usuarioId?: number) =>
+    api<CargaInicial>(`/inventario-inicial/${ubicacionId}`, { metodo: 'PUT', cuerpo: { renglones }, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
 };

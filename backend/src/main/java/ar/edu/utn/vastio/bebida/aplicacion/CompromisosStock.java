@@ -1,6 +1,9 @@
 package ar.edu.utn.vastio.bebida.aplicacion;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -8,6 +11,8 @@ import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
+import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService;
+import ar.edu.utn.vastio.bebida.dominio.Bebida;
 import ar.edu.utn.vastio.bebida.dominio.EstadoOrden;
 import ar.edu.utn.vastio.bebida.infraestructura.MovimientoStockRepository;
 import ar.edu.utn.vastio.bebida.infraestructura.OrdenPreparacionRepository;
@@ -18,19 +23,37 @@ class CompromisosStock {
     private final OrdenPreparacionRepository ordenes;
     private final MovimientoStockRepository movimientos;
 
-    CompromisosStock(OrdenPreparacionRepository ordenes, MovimientoStockRepository movimientos) {
+    private final Clock reloj;
+
+    CompromisosStock(OrdenPreparacionRepository ordenes, MovimientoStockRepository movimientos, Clock reloj) {
+        this.reloj = reloj;
         this.ordenes = ordenes;
         this.movimientos = movimientos;
+    }
+
+    static void agregarConflicto(List<String> conflictos, Bebida bebida, BigDecimal fisico,
+            BigDecimal comprometido, BigDecimal cantidad) {
+        BigDecimal disponible = fisico.subtract(comprometido).max(BigDecimal.ZERO);
+        if (cantidad.compareTo(disponible) > 0) {
+            conflictos.add("%s (%s botellas de otros eventos)".formatted(bebida.descripcion(),
+                    MovimientoService.cantidad(cantidad.subtract(disponible))));
+        }
+    }
+
+    static String resumenAviso(String aviso) {
+        return aviso.length() > 255 ? aviso.substring(0, 254) + "…" : aviso;
     }
 
     record Situacion(Map<Long, BigDecimal> comprometido, Map<Long, BigDecimal> retiradoPropio) {
     }
 
     Situacion consultar(short origenId, long eventoId) {
-        var confirmadas = ordenes.compromisos(origenId, EstadoOrden.CONFIRMADA, eventoId);
+        LocalDate hoy = LocalDate.now(reloj);
+        var vigentes = ordenes.compromisos(origenId, EstadoOrden.VIGENTES, eventoId,
+                ConsultaEventoService.CON_ORDEN, hoy, hoy.plusDays(15));
         Set<Long> eventos = new HashSet<>();
         eventos.add(eventoId);
-        confirmadas.forEach(o -> eventos.add(o.getEventoId()));
+        vigentes.forEach(o -> eventos.add(o.getEventoId()));
 
         Map<Long, Map<Long, BigDecimal>> retirados = new HashMap<>();
         for (var retiro : movimientos.retiradoDelDeposito(origenId, eventos)) {
@@ -39,7 +62,7 @@ class CompromisosStock {
         }
 
         Map<Long, BigDecimal> comprometido = new HashMap<>();
-        for (var orden : confirmadas) {
+        for (var orden : vigentes) {
             var retirado = retirados.getOrDefault(orden.getEventoId(), Map.of());
             for (var renglon : orden.getRenglones()) {
                 long bebidaId = renglon.getBebida().getId();

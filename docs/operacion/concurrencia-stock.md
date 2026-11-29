@@ -46,10 +46,15 @@ ubicación. Usar `FOR UPDATE` podría provocar un ciclo de upgrades entre ingres
   conservan el bloqueo hasta el final de la transacción. Si falla un renglón se revierte la operación completa.
 - **Saldos históricos:** una entrada puede reducir un déficit preexistente. Un recuento físico de cero o más puede
   conciliarlo. Las salidas nuevas requieren saldo suficiente.
-- **Compromisos:** cada depósito suma lo pendiente de otras órdenes confirmadas. La preparación informa si afecta
-  ese compromiso y se vuelve a validar el stock físico al guardar.
+- **Compromisos:** cada depósito suma lo pendiente de otras órdenes vigentes desde hoy hasta hoy + 15 inclusive.
+  Las escrituras que cambian esos pendientes comparten el bloqueo del depósito con las preparaciones y los retiros
+  directos, que comprueban el físico e informan el impacto sobre otros eventos. Las consultas de orden y preparación
+  usan una instantánea de solo lectura con `REPEATABLE READ`.
+- **Transiciones compartidas:** los retiros y las devoluciones leen las atribuciones por evento después de bloquear la
+  transición. La devolución exige atribución propia y el retiro preserva las existencias atribuidas a otros eventos.
 - **Reintentos:** preparación, retiro, recuento, rotura y carga inicial requieren el encabezado Idempotency-Key.
-  Un reintento con la misma clave y carga recupera la confirmación. La devolución se protege al cerrar su entrega.
+  Un reintento con la misma clave y carga recupera la confirmación si conserva los permisos. La devolución se protege
+  al cerrar su entrega.
 
 ## Alcance y límites
 
@@ -58,7 +63,7 @@ ubicación. Usar `FOR UPDATE` podría provocar un ciclo de upgrades entre ingres
   de carga inicial y mantener una solución simple. Una carga grande retiene la ubicación hasta su commit.
 - Los lotes con varias ubicaciones toman todos sus bloqueos por id ascendente antes de leer y escribir stock.
   Esto permite que los retiros, las devoluciones y las preparaciones compartan el protocolo del recuento.
-- El protocolo presupone `READ COMMITTED`, como el entorno verificado. Cambiar el aislamiento requiere reevaluar la
+- El protocolo de escritura presupone `READ COMMITTED`, como el entorno verificado. Cambiar el aislamiento requiere reevaluar la
   lectura posterior a la espera y el tratamiento de errores/reintentos; no se declara soporte para otra configuración.
 - Las escrituras SQL externas que omitan este protocolo no quedan coordinadas. La aplicación actual actualiza stock
   a través de `MovimientoService`. Las escrituras de mantenimiento quedan fuera de esta garantía.

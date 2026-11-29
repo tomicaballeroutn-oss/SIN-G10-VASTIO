@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService.EventoOperativo;
@@ -68,6 +69,7 @@ public class PreparacionService {
             OrdenPreparacion orden, Map<Long, Stock> stock) { }
     public record Stock(BigDecimal fisico, BigDecimal comprometido, BigDecimal disponible) { }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Pantalla pantalla(long eventoId) {
         EventoOperativo evento = consultas.operativo(eventoId);
         List<Circuito> circuitos = ubicaciones.findByTipoAndSalonIdAndActivoTrue(TipoUbicacion.BARRA, evento.salonId())
@@ -127,12 +129,8 @@ public class PreparacionService {
                 faltantes.add(MovimientoService.faltante(bebida, fisico, r.cantidad()));
                 continue;
             }
-            BigDecimal reservado = comprometido.getOrDefault(r.bebidaId(), BigDecimal.ZERO);
-            BigDecimal disponible = fisico.subtract(reservado).max(BigDecimal.ZERO);
-            if (r.cantidad().compareTo(disponible) > 0) {
-                conflictos.add("%s (%s botellas de otros eventos)".formatted(bebida.descripcion(),
-                        MovimientoService.cantidad(r.cantidad().subtract(disponible))));
-            }
+            CompromisosStock.agregarConflicto(conflictos, bebida, fisico,
+                    comprometido.getOrDefault(r.bebidaId(), BigDecimal.ZERO), r.cantidad());
         }
         if (!faltantes.isEmpty()) {
             throw MovimientoService.stockInsuficiente(madre, String.join(" · ", faltantes));
@@ -146,7 +144,7 @@ public class PreparacionService {
         }
         if (aviso != null) {
             avisos.notificar(eventoId, TipoNotificacion.ALERTA_STOCK,
-                    aviso.length() > 255 ? aviso.substring(0, 254) + "…" : aviso,
+                    CompromisosStock.resumenAviso(aviso),
                     usuarioId, List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
         }
         return new Resultado(registrada(p), false);

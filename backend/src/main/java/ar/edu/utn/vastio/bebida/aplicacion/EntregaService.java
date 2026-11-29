@@ -45,12 +45,14 @@ import ar.edu.utn.vastio.comun.errores.ProblemaException;
 import ar.edu.utn.vastio.comun.seguridad.UsuarioActual;
 import ar.edu.utn.vastio.configuracion.aplicacion.CatalogoService;
 import ar.edu.utn.vastio.configuracion.dominio.Salon;
+import ar.edu.utn.vastio.notificaciones.aplicacion.NotificacionService;
+import ar.edu.utn.vastio.notificaciones.dominio.TipoNotificacion;
+import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
 /**
  * Registrar salida a barra (UI-31), con el retiro adicional (docs/sprints/sprint-3-operacion.md, decisiones 3 a 7). El primer
  * retiro de un evento hacia una barra abre la entrega (SALIDA_BARRA); los siguientes son RETIRO_ADICIONAL sobre la misma.
- * Sale de la ubicación de abastecimiento de la barra o, como contingencia, del depósito madre. Opera a ciegas: nunca
- * exige saldo físico suficiente en el origen de cada movimiento.
+ * Sale de la ubicación de abastecimiento de la barra o, como contingencia, del depósito madre. La encargada opera a ciegas. El backend exige saldo físico suficiente.
  */
 @Service
 @Transactional(readOnly = true)
@@ -58,8 +60,6 @@ public class EntregaService {
 
     /** Operan cualquier evento en curso. La encargada de barra, solo los de la jornada. */
     private static final Set<String> OPERAN_CUALQUIER_EVENTO = Set.of("DIRECCION", "COORDINACION", "COMPRAS");
-
-    /** Largo de {@code notificacion.mensaje}. */
 
     private static final Comparator<Bebida> POR_NOMBRE = Comparator.comparing(Bebida::getNombre, String.CASE_INSENSITIVE_ORDER)
             .thenComparing(Bebida::getPresentacion, String.CASE_INSENSITIVE_ORDER);
@@ -75,11 +75,15 @@ public class EntregaService {
     private final OrdenPreparacionRepository ordenes;
     private final EntityManager entityManager;
     private final Clock reloj;
+    private final CompromisosStock compromisos;
+    private final NotificacionService avisos;
 
     public EntregaService(EntregaRepository entregas, UbicacionRepository ubicaciones, BebidaRepository bebidas,
             MovimientoStockRepository movimientos, MovimientoService movimientoService, ConsultaEventoService eventos,
             StockService stock, CatalogoService catalogos, OrdenPreparacionRepository ordenes,
-            EntityManager entityManager, Clock reloj) {
+            EntityManager entityManager, Clock reloj, CompromisosStock compromisos, NotificacionService avisos) {
+        this.compromisos = compromisos;
+        this.avisos = avisos;
         this.ordenes = ordenes;
         this.entityManager = entityManager;
         this.entregas = entregas;
@@ -117,7 +121,7 @@ public class EntregaService {
      */
     public record PantallaEntrega(EventoOperativo evento, Salon salon, Ubicacion barra, Ubicacion origen,
             Ubicacion depositoMadre, Entrega entrega, List<Retiro> retiros, List<Entregado> yaEntregado, List<Bebida> bebidas,
-            List<Bebida> aDevolver, List<Bebida> enTransicion) {
+            List<Bebida> aDevolver, List<Bebida> enTransicion, String avisoCompromisos) {
     }
 
     /** Una bebida del retiro, en botellas enteras mayores a 0. */
@@ -164,10 +168,14 @@ public class EntregaService {
         return pantalla(evento, barra, entregas.findByEventoIdAndBarraId(eventoId, barraId).orElse(null));
     }
 
+    public void autorizarRetiro(long eventoId, short barraId, UsuarioActual quien) {
+        evento(eventoId, barra(barraId), quien, false);
+    }
+
     @Transactional
     public PantallaEntrega retirar(long eventoId, short barraId, DatosRetiro datos, UsuarioActual quien) {
         Ubicacion barra = barra(barraId);
-        EventoOperativo evento = evento(eventoId, barra, quien);
+        EventoOperativo evento = evento(eventoId, barra, quien, false);
         if (evento.estado() != EstadoEvento.EN_CURSO) {
             throw ProblemaException.conflicto("ESTADO_NO_PERMITE",
                     "El evento está en %s: la salida a barra se registra con el evento en curso.".formatted(evento.nombreDelEstado()));
@@ -186,11 +194,21 @@ public class EntregaService {
             throw ProblemaException.conflicto("ENTREGA_CERRADA",
                     "La entrega a %s ya se cerró con la devolución: no admite más retiros.".formatted(barra.getNombre()));
         }
+        boolean desdeMadre = origen.getTipo() == TipoUbicacion.DEPOSITO;
+        var reserva = desdeMadre ? compromisos.consultar(origen.getId(), eventoId).comprometido() : Map.<Long, BigDecimal>of();
+        var otros = desdeMadre ? Map.<Long, BigDecimal>of() : atribuciones(origen.getId(), eventoId, false);
         List<String> faltantes = new ArrayList<>();
+        List<String> conflictos = new ArrayList<>();
         for (Renglon renglon : datos.renglones()) {
             BigDecimal saldo = movimientoService.saldo(origen, renglon.bebidaId());
             if (saldo.compareTo(renglon.cantidad()) < 0) {
                 faltantes.add(MovimientoService.faltante(porId.get(renglon.bebidaId()), saldo, renglon.cantidad()));
+            } else if (renglon.cantidad().compareTo(saldo.subtract(otros.getOrDefault(renglon.bebidaId(), BigDecimal.ZERO))) > 0) {
+                throw ProblemaException.reglaDeNegocio("STOCK_ATRIBUIDO_A_OTRO_EVENTO",
+                        "Parte de la bebida en la transición está preparada para otro evento. Revisá el retiro o avisá a Compras.");
+            } else if (desdeMadre) {
+                CompromisosStock.agregarConflicto(conflictos, porId.get(renglon.bebidaId()), saldo,
+                        reserva.getOrDefault(renglon.bebidaId(), BigDecimal.ZERO), renglon.cantidad());
             }
         }
         if (!faltantes.isEmpty()) {
@@ -213,7 +231,15 @@ public class EntregaService {
             movimientoService.registrar(MovimientoStock.retiroABarra(tipo, bebida,
                     r.cantidad().setScale(2, RoundingMode.UNNECESSARY), origen, entrega, quien.id(), momento));
         }
-        return pantalla(evento, barra, entrega);
+        String aviso = null;
+        if (!conflictos.isEmpty()) {
+            String resumen = "El retiro afecta compromisos de otros eventos.";
+            String detalle = resumen + " " + String.join(" · ", conflictos) + ".";
+            var notificacion = avisos.notificar(eventoId, TipoNotificacion.ALERTA_STOCK,
+                    CompromisosStock.resumenAviso(detalle), null, List.of(RolCodigo.COMPRAS));
+            aviso = resumen + (notificacion != null ? " Se avisó a Compras." : " Revisá con Compras.");
+        }
+        return pantalla(evento, barra, entrega, aviso);
     }
 
     /**
@@ -291,7 +317,10 @@ public class EntregaService {
             }
             return List.of();
         }
-        Map<Long, Bebida> permitidas = enTransicion(transicion.getId()).stream()
+        var propio = atribuciones(transicion.getId(), entrega.getEventoId(), true);
+        var otros = atribuciones(transicion.getId(), entrega.getEventoId(), false);
+        var fisico = saldos(transicion.getId());
+        Map<Long, Bebida> permitidas = bebidas.findAllById(propio.keySet()).stream()
                 .collect(Collectors.toMap(Bebida::getId, Function.identity()));
         Set<Long> vistas = new HashSet<>();
         List<Entregado> devuelto = new ArrayList<>();
@@ -300,13 +329,15 @@ public class EntregaService {
                 throw ProblemaException.reglaDeNegocio("BEBIDA_REPETIDA_EN_DEVOLUCION",
                         "Una bebida aparece dos veces en la transición. Sumá las cantidades en un solo renglón.");
             }
-            Bebida bebida = permitidas.get(r.bebidaId());
-            if (bebida == null) {
-                throw ProblemaException.reglaDeNegocio("BEBIDA_FUERA_DE_LA_TRANSICION",
-                        "Una de las bebidas no está en %s. Volvé a cargar la pantalla.".formatted(transicion.getNombre()));
-            }
             BigDecimal cantidad = enBotellas(r.cantidad());
             if (cantidad.signum() > 0) {
+                Bebida bebida = permitidas.get(r.bebidaId());
+                BigDecimal disponible = fisico.getOrDefault(r.bebidaId(), BigDecimal.ZERO)
+                        .subtract(otros.getOrDefault(r.bebidaId(), BigDecimal.ZERO));
+                if (bebida == null || cantidad.compareTo(propio.get(r.bebidaId()).min(disponible)) > 0) {
+                    throw ProblemaException.reglaDeNegocio("DEVOLUCION_FUERA_DEL_EVENTO",
+                            "La devolución supera la bebida disponible de este evento en la transición. Revisá el conteo o avisá a Compras.");
+                }
                 movimientoService.registrar(MovimientoStock.devolucion(bebida, cantidad, transicion, madre, entrega,
                         usuarioId, momento));
                 devuelto.add(new Entregado(bebida, cantidad));
@@ -350,14 +381,24 @@ public class EntregaService {
         return bebidas.findAllById(ids).stream().sorted(POR_NOMBRE).toList();
     }
 
-    /** Las bebidas con saldo en la transición, por nombre. Sin cantidades. */
-    private List<Bebida> enTransicion(short transicionId) {
-        Set<Long> ids = bebidas.saldosDe(transicionId).stream().filter(s -> s.getCantidad().signum() != 0)
-                .map(SaldoBebida::getBebidaId).collect(Collectors.toSet());
-        return bebidas.findAllById(ids).stream().sorted(POR_NOMBRE).toList();
+    /** Las atribuciones salen del historial. El stock anterior sin preparación queda como existencia general. */
+    private Map<Long, BigDecimal> atribuciones(short transicionId, long eventoId, boolean propio) {
+        return movimientos.atribucionesDeTransicion(transicionId).stream()
+                .filter(r -> (r.getEventoId() == eventoId) == propio)
+                .collect(Collectors.toMap(MovimientoStockRepository.AtribucionTransicion::getBebidaId,
+                        MovimientoStockRepository.AtribucionTransicion::getCantidad, BigDecimal::add));
+    }
+
+    private List<Bebida> enTransicion(short transicionId, long eventoId) {
+        return bebidas.findAllById(atribuciones(transicionId, eventoId, true).keySet()).stream()
+                .sorted(POR_NOMBRE).toList();
     }
 
     private PantallaEntrega pantalla(EventoOperativo evento, Ubicacion barra, Entrega entrega) {
+        return pantalla(evento, barra, entrega, null);
+    }
+
+    private PantallaEntrega pantalla(EventoOperativo evento, Ubicacion barra, Entrega entrega, String avisoCompromisos) {
         List<MovimientoStock> lista = entrega == null ? List.of() : movimientos.deEntrega(entrega.getId());
         boolean devolviendo = entrega != null && entrega.isAbierta();
         Ubicacion origen = barra.getAbastecimiento();
@@ -365,7 +406,7 @@ public class EntregaService {
                 barra.isPermiteRetiroDirecto() ? depositoMadre() : null, entrega, retiros(lista), entregado(lista),
                 bebidas.findAllConCodigos().stream().filter(Bebida::isActivo).sorted(POR_NOMBRE).toList(),
                 devolviendo ? paraDevolver(barra.getId(), entrega) : List.of(),
-                devolviendo && origen.getTipo() == TipoUbicacion.TRANSICION ? enTransicion(origen.getId()) : List.of());
+                devolviendo && origen.getTipo() == TipoUbicacion.TRANSICION ? enTransicion(origen.getId(), evento.eventoId()) : List.of(), avisoCompromisos);
     }
 
     /** Agrupa por retiro: mismo tipo, origen, persona y momento. */
@@ -402,12 +443,17 @@ public class EntregaService {
      * en las barras de su salón: lo demás es 403. Para el resto, la barra tiene que ser del salón del evento.
      */
     private EventoOperativo evento(long eventoId, Ubicacion barra, UsuarioActual quien) {
+        return evento(eventoId, barra, quien, true);
+    }
+
+    private EventoOperativo evento(long eventoId, Ubicacion barra, UsuarioActual quien, boolean admiteDevolucionPendiente) {
         EventoOperativo evento = eventos.operativo(eventoId);
         boolean delSalon = Objects.equals(barra.getSalonId(), evento.salonId());
         if (!quien.tieneAlguno(OPERAN_CUALQUIER_EVENTO)) {
             // Fuera de la jornada, solo si en esa barra espera la devolución (p. ej. pasadas las 06:00).
             boolean enLaJornada = eventos.eventosDeLaJornada(stock.jornada()).stream().anyMatch(e -> e.eventoId() == eventoId)
-                    || entregas.findByEventoIdAndBarraId(eventoId, barra.getId()).filter(Entrega::isAbierta).isPresent();
+                    || (admiteDevolucionPendiente
+                    && entregas.findByEventoIdAndBarraId(eventoId, barra.getId()).filter(Entrega::isAbierta).isPresent());
             if (!enLaJornada || !delSalon) {
                 throw new AccessDeniedException("La barra solo opera los eventos de la jornada, en las barras de su salón.");
             }

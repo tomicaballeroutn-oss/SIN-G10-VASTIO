@@ -173,7 +173,10 @@ class PreparacionIT {
                 BigDecimal.class, bebida)).isEqualByComparingTo("0");
     }
     @Test void elRetiroReduceElCompromisoPropioYAvisaSiAfectaOtroEvento() throws Exception {
-        long otroEvento = escenario.evento("avril", LocalDate.of(2035, 2, 8), "noche", "CONFIRMADO",
+        LocalDate hoy = LocalDate.now(java.time.ZoneId.of(VastioApplication.ZONA_HORARIA));
+        evento = escenario.evento("avril", hoy.plusDays(2), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Preparación próxima");
+        long otroEvento = escenario.evento("avril", hoy.plusDays(3), "noche", "CONFIRMADO",
                 personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otro evento");
         confirmarOrden(evento, 16);
         confirmarOrden(otroEvento, 20);

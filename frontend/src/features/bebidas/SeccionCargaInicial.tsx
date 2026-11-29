@@ -71,7 +71,8 @@ function Formulario({ carga, catalogo, alGuardar }: {
   const [valores, setValores] = useState<Map<number, number>>(() => new Map(cargado));
   const [aviso, setAviso] = useState<string | null>(null);
   const { guardando, error, enviar } = useEnvio();
-  const operacionStock = useOperacionStock();
+  const operacionStock = useOperacionStock('carga-inicial', String(carga.ubicacion.id),
+    (pedido: Parameters<typeof inventarioInicial.guardar>[1], clave, usuarioId) => inventarioInicial.guardar(carga.ubicacion.id, pedido, clave, usuarioId));
 
   // Las activas, más las dadas de baja que ya tienen algo cargado (se pueden corregir).
   const filas = catalogo.filter((b) => b.activo || (cargado.get(b.id) ?? 0) !== 0);
@@ -80,17 +81,28 @@ function Formulario({ carga, catalogo, alGuardar }: {
     .map((b) => ({ bebidaId: b.id, cantidad: valores.get(b.id) ?? 0 }));
 
   async function guardar(): Promise<boolean> {
-    if (cambios.length === 0) return true;
-    const nueva = await enviar(() => operacionStock(cambios, (pedido, clave) => inventarioInicial.guardar(carga.ubicacion.id, pedido, clave)));
+    const recuperada = operacionStock.pendiente;
+    if (!recuperada && cambios.length === 0) return true;
+    const resultado = await enviar(() => recuperada ? operacionStock.recuperar() : operacionStock.iniciar(cambios));
+    const nueva = resultado?.respuesta;
     if (!nueva) return false;
-    alGuardar(nueva);
+    const actual = recuperada ? await inventarioInicial.consultar(carga.ubicacion.id).catch(() => carga) : nueva;
+    alGuardar(actual);
+    setValores(new Map(actual.renglones.map((r) => [r.bebidaId, r.cantidad])));
     setAviso(`Carga inicial de ${nueva.ubicacion.nombre} guardada.`);
     return true;
   }
 
+  const recuperacion = operacionStock.pendiente && <>
+    <Alert tone="warning">Hay una carga pendiente de recuperar con los datos originales.</Alert>
+    <Button icon="check" loading={guardando} onClick={() => void guardar()}>Recuperar carga inicial</Button>
+  </>;
+
   if (carga.cerrada) {
     return (
       <>
+        {error && <Alert tone="danger">{error.message}</Alert>}
+        {recuperacion}
         <Alert tone="info" icon="info">
           La carga inicial de {carga.ubicacion.nombre} ya está cerrada porque tiene otros movimientos. Para corregir un saldo, registrá un recuento.
         </Alert>
@@ -112,6 +124,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
     <>
       {aviso && <Alert tone="success">{aviso}</Alert>}
       {error && <Alert tone="danger">{error.message}</Alert>}
+      {recuperacion}
       {carga.usuario && carga.ultimaModificacion && (
         <Actor name={carga.usuario.nombre} action="guardó la carga" at={fechaHora(carga.ultimaModificacion)} size="sm" />
       )}
@@ -126,6 +139,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
               <CantidadEnCajas
                 label={`Cantidad inicial de ${b.nombre}`}
                 value={valores.get(b.id) ?? 0}
+                disabled={operacionStock.pendiente}
                 onChange={(n) => {
                   setValores((previos) => new Map(previos).set(b.id, n));
                   setAviso(null);
@@ -144,7 +158,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
           : 'Lo que cambies después de guardar queda registrado como corrección de la carga inicial.'}
       </p>
       <div className="bebidas__acciones-carga">
-        <Button icon="check" loading={guardando} disabled={cambios.length === 0} onClick={() => void guardar()}>Guardar carga inicial</Button>
+        <Button icon="check" loading={guardando} disabled={operacionStock.pendiente || cambios.length === 0} onClick={() => void guardar()}>Guardar carga inicial</Button>
       </div>
     </>
   );

@@ -12,6 +12,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService;
@@ -86,6 +87,7 @@ public class OrdenPreparacionService {
     public record Resumen(EventoParaOrden evento, OrdenPreparacion orden) {
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Consulta consultar(long eventoId) {
         EventoParaOrden evento = eventos.paraOrden(eventoId);
         Optional<OrdenPreparacion> orden = ordenes.vigente(eventoId).or(() -> ordenes.findFirstByEventoIdOrderByIdDesc(eventoId));
@@ -154,8 +156,9 @@ public class OrdenPreparacionService {
     public OrdenPreparacion recalcular(long eventoId, int version, UsuarioActual quien) {
         EventoParaOrden evento = eventos.paraOrden(eventoId);
         OrdenPreparacion orden = editable(eventoId, version, evento, "recalcular");
-        orden.recalcular(sugerencias.calcular(evento.tipoEventoId(), evento.asistentesPrevistos()), quien.id(),
-                OffsetDateTime.now());
+        var sugerencia = sugerencias.calcular(evento.tipoEventoId(), evento.asistentesPrevistos());
+        movimientos.bloquearUbicacion(orden.getOrigen().getId());
+        orden.recalcular(sugerencia, quien.id(), OffsetDateTime.now());
         return ordenes.saveAndFlush(orden);
     }
 
@@ -174,6 +177,7 @@ public class OrdenPreparacionService {
         retirar.forEach((bebidaId, cantidad) -> cantidades.put(enLaOrden.containsKey(bebidaId) ? enLaOrden.get(bebidaId)
                 : bebidas.findById(bebidaId).filter(Bebida::isActivo).orElseThrow(() -> ProblemaException.reglaDeNegocio(
                         "BEBIDA_INVALIDA", "Una de las bebidas no existe o está dada de baja. Volvé a elegirla.")), cantidad));
+        movimientos.bloquearUbicacion(orden.getOrigen().getId());
         orden.ajustar(cantidades, quien.id(), OffsetDateTime.now());
         return ordenes.saveAndFlush(orden);
     }
@@ -249,8 +253,10 @@ public class OrdenPreparacionService {
     }
 
     private OrdenPreparacion crear(EventoParaOrden evento, Ubicacion madre, Long usuarioId) {
+        var sugerencia = sugerencias.calcular(evento.tipoEventoId(), evento.asistentesPrevistos());
+        movimientos.bloquearUbicacion(madre.getId());
         OrdenPreparacion orden = ordenes.save(OrdenPreparacion.generar(evento.evento().eventoId(), madre, usuarioId,
-                sugerencias.calcular(evento.tipoEventoId(), evento.asistentesPrevistos()), OffsetDateTime.now()));
+                sugerencia, OffsetDateTime.now()));
         notificaciones.notificar(evento.evento().eventoId(), TipoNotificacion.ORDEN_PREPARACION,
                 recortar("Orden de preparación sugerida: %s (%s)".formatted(evento.evento().nombre(), evento.evento().codigo())),
                 usuarioId, List.of(RolCodigo.COMPRAS));

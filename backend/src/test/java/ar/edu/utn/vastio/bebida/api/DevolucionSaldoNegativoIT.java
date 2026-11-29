@@ -130,6 +130,37 @@ class DevolucionSaldoNegativoIT {
         assertThat(estadoEntrega()).isEqualTo("ABIERTA");
     }
 
+    @Test
+    void unaTransicionCompartidaConservaElStockDelOtroEventoYRevierteLaDevolucion() throws Exception {
+        retirar(bebida, 2); // Stock general anterior a las preparaciones.
+        long otro = escenario.evento("avril", LocalDate.of(2042, 1, 1).plusDays(evento), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otra preparación " + evento);
+        jdbc.update("INSERT INTO stock_ubicacion (ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (1,?,9,now())", bebida);
+        preparar(otro, 6);
+        preparar(evento, 3);
+
+        Map<String, List<Map<String, Object>>> antes = persistido();
+        BigDecimal saldoCompartido = saldo(transicion, bebida);
+        devolver(renglon(bebida, 1, 0), "{\"bebidaId\":%d,\"cantidad\":4}".formatted(bebida))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.codigo").value("DEVOLUCION_FUERA_DEL_EVENTO"));
+        assertThat(persistido()).isEqualTo(antes);
+        assertThat(estadoEntrega()).isEqualTo("ABIERTA");
+
+        devolver(renglon(bebida, 1, 0), "{\"bebidaId\":%d,\"cantidad\":3}".formatted(bebida))
+                .andExpect(status().isCreated());
+        assertThat(saldo(transicion, bebida)).isEqualByComparingTo(saldoCompartido.subtract(BigDecimal.valueOf(3)));
+        assertThat(saldo(transicion, bebida)).isGreaterThanOrEqualTo(BigDecimal.valueOf(6));
+    }
+
+    private void preparar(long eventoId, int cantidad) throws Exception {
+        String cuerpo = "{\"barraId\":%d,\"destinoId\":%d,\"renglones\":[{\"bebidaId\":%d,\"cantidad\":%d}]}"
+                .formatted(barra, transicion, bebida, cantidad);
+        mvc.perform(post("/api/v1/eventos/{id}/preparaciones", eventoId).header("Authorization", autorizacion)
+                        .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isCreated());
+    }
+
     @ParameterizedTest
     @CsvSource({"6,0,0,0", "0,3,3,0", "0,2,1,3", "0,0,0,6"})
     void saldosNoNegativosPermitenConsumoCeroOPositivo(int rotas, int devuelto, int remanente, int consumo) throws Exception {

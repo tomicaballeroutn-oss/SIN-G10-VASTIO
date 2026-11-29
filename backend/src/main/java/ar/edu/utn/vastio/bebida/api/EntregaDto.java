@@ -92,7 +92,7 @@ public final class EntregaDto {
     public record EntregaResponse(EventoResumen evento, SalonResumen salon, UbicacionResumen barra, UbicacionResumen origen,
             UbicacionResumen depositoMadre, EstadoEntrega estadoEntrega, List<EntregadoResponse> yaEntregado,
             List<RetiroResponse> retiros, List<BebidaParaRetiro> bebidas, List<BebidaParaRetiro> aDevolver,
-            List<BebidaParaRetiro> enTransicion) {
+            List<BebidaParaRetiro> enTransicion, String avisoCompromisos) {
         static EntregaResponse de(PantallaEntrega p, Map<Long, String> nombres) {
             return new EntregaResponse(EventoResumen.de(p.evento()), SalonResumen.de(p.salon()), UbicacionResumen.de(p.barra()),
                     UbicacionResumen.de(p.origen()), resumen(p.depositoMadre()),
@@ -101,7 +101,7 @@ public final class EntregaDto {
                     p.retiros().stream().map(r -> RetiroResponse.de(r, nombres)).toList(),
                     p.bebidas().stream().map(BebidaParaRetiro::de).toList(),
                     p.aDevolver().stream().map(BebidaParaRetiro::de).toList(),
-                    p.enTransicion().stream().map(BebidaParaRetiro::de).toList());
+                    p.enTransicion().stream().map(BebidaParaRetiro::de).toList(), p.avisoCompromisos());
         }
 
         private static UbicacionResumen resumen(Ubicacion u) {

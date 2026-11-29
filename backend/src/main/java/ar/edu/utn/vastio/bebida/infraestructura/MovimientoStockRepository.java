@@ -89,6 +89,33 @@ public interface MovimientoStockRepository extends JpaRepository<MovimientoStock
             """)
     List<RetiradoDelDeposito> retiradoDelDeposito(short ubicacionId, Collection<Long> eventoIds);
 
+    interface AtribucionTransicion {
+        long getEventoId();
+        long getBebidaId();
+        BigDecimal getCantidad();
+    }
+
+    /** El mínimo acumulado descarta retiros históricos de existencias generales previos a una preparación. */
+    @Query(nativeQuery = true, value = """
+            WITH movimientos AS (
+                SELECT m.evento_id, m.bebida_id, m.movimiento_id,
+                       CASE WHEN m.ubicacion_destino_id = :ubicacionId THEN m.cantidad ELSE -m.cantidad END AS delta
+                FROM movimiento_stock m JOIN evento e ON e.evento_id = m.evento_id
+                WHERE e.estado IN ('CONFIRMADO', 'EN_CURSO', 'REALIZADO')
+                  AND ((m.tipo = 'PREPARACION' AND m.ubicacion_destino_id = :ubicacionId)
+                       OR (m.tipo IN ('SALIDA_BARRA','RETIRO_ADICIONAL','DEVOLUCION')
+                           AND m.ubicacion_origen_id = :ubicacionId))
+            ), acumulados AS (
+                SELECT *, sum(delta) OVER (PARTITION BY evento_id, bebida_id ORDER BY movimiento_id) AS acumulado
+                FROM movimientos
+            )
+            SELECT evento_id AS "eventoId", bebida_id AS "bebidaId",
+                   sum(delta) - least(0, min(acumulado)) AS cantidad
+            FROM acumulados GROUP BY evento_id, bebida_id
+            HAVING sum(delta) - least(0, min(acumulado)) > 0
+            """)
+    List<AtribucionTransicion> atribucionesDeTransicion(short ubicacionId);
+
     /** Los eventos con algún movimiento, para el filtro de la consulta. */
     @Query("SELECT DISTINCT m.eventoId FROM MovimientoStock m WHERE m.eventoId IS NOT NULL")
     List<Long> eventosConMovimientos();

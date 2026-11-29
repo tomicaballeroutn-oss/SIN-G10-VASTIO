@@ -27,6 +27,12 @@ class OperacionStockIdempotente {
 
     @Transactional
     public <R> R ejecutar(String alcance, long usuarioId, String clave, Object pedido, Class<R> tipo, Supplier<R> operacion) {
+        return ejecutar(alcance, usuarioId, clave, pedido, tipo, operacion, () -> {});
+    }
+
+    @Transactional
+    public <R> R ejecutar(String alcance, long usuarioId, String clave, Object pedido, Class<R> tipo,
+            Supplier<R> operacion, Runnable autorizarRecuperacion) {
         if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
             throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir el formulario antes de registrar.");
         }
@@ -36,6 +42,7 @@ class OperacionStockIdempotente {
                 VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """, alcance, usuarioId, clave, huella);
         if (nuevo == 0) {
+            autorizarRecuperacion.run();
             return jdbc.queryForObject("""
                     SELECT huella, respuesta FROM operacion_stock_idempotente
                     WHERE alcance = ? AND usuario_id = ? AND clave = ?

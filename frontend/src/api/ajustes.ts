@@ -23,6 +23,6 @@ export interface ResultadoAjuste {
 }
 
 export const ajustes = {
-  recuento: (datos: DatosAjuste & { cantidadContada: number }, clave: string) => api<ResultadoAjuste>('/ajustes/recuento', { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave } }),
-  rotura: (datos: DatosAjuste & { cantidad: number }, clave: string) => api<ResultadoAjuste>('/ajustes/rotura', { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave } }),
+  recuento: (datos: DatosAjuste & { cantidadContada: number }, clave: string, usuarioId?: number) => api<ResultadoAjuste>('/ajustes/recuento', { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+  rotura: (datos: DatosAjuste & { cantidad: number }, clave: string, usuarioId?: number) => api<ResultadoAjuste>('/ajustes/rotura', { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
 };

@@ -122,15 +122,33 @@ class PreparacionIT {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id=?", Integer.class, bebida)).isZero();
     }
 
-    @Test void resolverPreparacionRespetaLaCuentaQueLaRegistro() throws Exception {
-        registrar("clave-de-compras", valido(), RolCodigo.COMPRAS).andExpect(status().isCreated());
-        var solicitud = post("/api/v1/eventos/{id}/preparaciones/resolucion", evento)
-                .header("Idempotency-Key", "clave-de-compras");
-        mvc.perform(solicitud.header("Authorization", personas.bearer(RolCodigo.DIRECCION))).andExpect(status().isForbidden());
-        mvc.perform(post("/api/v1/eventos/{id}/preparaciones/resolucion", evento)
-                        .header("Idempotency-Key", "clave-de-compras").header("Authorization", personas.bearer(RolCodigo.COMPRAS)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.eventoId").value(evento));
+    @Test void ejecucionYResolucionCompartenLaIdentidadPorEventoYCuenta() throws Exception {
+        String clave = "clave-compartida";
+        String pedido = cuerpo(2, destino, renglon(bebida, "3"));
+        resolver(clave, RolCodigo.DIRECCION).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        registrar(clave, pedido, RolCodigo.DIRECCION).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        assertThat(cuenta("movimiento_stock")).isZero();
+
+        registrar(clave, pedido, RolCodigo.COMPRAS).andExpect(status().isCreated());
+        resolver(clave, RolCodigo.COMPRAS).andExpect(status().isOk())
+                .andExpect(jsonPath("$.eventoId").value(evento));
+        resolver(clave, RolCodigo.DIRECCION).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
         assertThat(cuenta("movimiento_stock")).isEqualTo(1);
+
+        String confirmada = "misma-clave-dos-cuentas";
+        var primera = registrar(confirmada, pedido, RolCodigo.COMPRAS).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        registrar(confirmada, pedido, RolCodigo.DIRECCION).andExpect(status().isCreated());
+        resolver(confirmada, RolCodigo.COMPRAS).andExpect(status().isOk()).andExpect(content().json(primera));
+        assertThat(cuenta("movimiento_stock")).isEqualTo(3);
+    }
+
+    private ResultActions resolver(String clave, RolCodigo rol) throws Exception {
+        return mvc.perform(post("/api/v1/eventos/{id}/preparaciones/resolucion", evento)
+                .header("Idempotency-Key", clave).header("Authorization", personas.bearer(rol)));
     }
 
     @ParameterizedTest @EnumSource(value=RolCodigo.class, names={"COMPRAS","ADMINISTRACION","COORDINACION","DIRECCION"})

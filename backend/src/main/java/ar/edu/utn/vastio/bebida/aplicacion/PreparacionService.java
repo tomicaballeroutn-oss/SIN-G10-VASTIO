@@ -11,7 +11,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.EntityManager;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -93,7 +92,7 @@ public class PreparacionService {
         // El mismo bloqueo ordena tanto la preparación como la resolución de sus claves.
         EventoOperativo evento = operaciones.bloquear(eventoId);
         verificarCancelacion(eventoId, clave, usuarioId);
-        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndClave(eventoId, clave);
+        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndUsuarioIdAndClave(eventoId, usuarioId, clave);
         if (anterior.isPresent()) {
             if (!anterior.get().getHuella().equals(huella)) {
                 throw ProblemaException.conflicto("CLAVE_REUTILIZADA", "Esta confirmación corresponde a otra carga. Recuperá la preparación anterior.");
@@ -200,11 +199,8 @@ public class PreparacionService {
         validarClave(clave);
         operaciones.bloquear(eventoId);
         verificarCancelacion(eventoId, clave, usuarioId);
-        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndClave(eventoId, clave);
+        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndUsuarioIdAndClave(eventoId, usuarioId, clave);
         if (anterior.isPresent()) {
-            if (anterior.get().getUsuarioId() != usuarioId) {
-                throw new AccessDeniedException("La preparación corresponde a otra cuenta.");
-            }
             return registrada(anterior.get());
         }
         jdbc.update("""

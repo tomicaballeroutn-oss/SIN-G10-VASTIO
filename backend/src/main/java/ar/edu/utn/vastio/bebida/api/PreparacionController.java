@@ -38,7 +38,7 @@ public class PreparacionController {
             Destino revisado debe coincidir con la transición activa de la barra del salón. Actualiza ambos saldos
             en una transacción. Si el stock físico es insuficiente, responde 422 con los faltantes.
             Si usa stock comprometido por otros eventos, registra la preparación con un aviso.
-            Idempotency-Key obligatorio (1 a 100 letras, números, guion o guion bajo), único por evento:
+            Idempotency-Key obligatorio (1 a 100 letras, números, guion o guion bajo), único por evento y cuenta:
             201 al crear; 200 al recuperar mismo contenido, incluso después del cierre; 409 si cambia el contenido.
             Operaciones e historial inmutables. 403 para los perfiles no autorizados.""")
     public ResponseEntity<Response> registrar(@PathVariable long eventoId,

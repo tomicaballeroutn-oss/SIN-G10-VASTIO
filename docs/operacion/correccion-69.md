@@ -226,3 +226,7 @@ Completar el recambio de instancias del backend antes de habilitar el frontend a
 - La simulación de integración contra main remoto `db58c8d06486e1d07e452bd8d429c03e6035b902` produjo el mismo árbol del commit.
 
 **Veredicto. APTO CON OBSERVACIONES NO BLOQUEANTES.** La resolución de cargas inválidas cierra B2.1 y conserva B2.2. Se mantiene la condición de despliegue coordinado descrita arriba.
+
+### Identidad de preparación entre cuentas
+
+Ejecución y resolución usan evento, cuenta autenticada y clave. V24 alinea la restricción de unicidad con ese alcance y conserva los comprobantes existentes. Las cancelaciones históricas de V23 por evento siguen vigentes. Desplegar V24 con todas las instancias del backend actualizadas.

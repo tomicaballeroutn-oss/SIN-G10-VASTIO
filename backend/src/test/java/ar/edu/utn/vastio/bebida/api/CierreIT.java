@@ -284,7 +284,7 @@ class CierreIT {
     }
 
     private ResultActions pedir(MockHttpServletRequestBuilder pedido, Usuario quien, String json) throws Exception {
-        pedido.header(HttpHeaders.AUTHORIZATION, personas.bearer(quien));
+        pedido.header(HttpHeaders.AUTHORIZATION, personas.bearer(quien)).header("Idempotency-Key", java.util.UUID.randomUUID().toString());
         if (json != null) {
             pedido.contentType(MediaType.APPLICATION_JSON).content(json);
         }

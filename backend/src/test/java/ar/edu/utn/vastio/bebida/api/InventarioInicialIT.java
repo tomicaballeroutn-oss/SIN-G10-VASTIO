@@ -126,7 +126,7 @@ class InventarioInicialIT {
         pedir(get(RUTA), RolCodigo.COMPRAS).andExpect(jsonPath("$.cerrada").value(false));
         pedir(get("/api/v1/inventario-inicial/1"), RolCodigo.COMPRAS).andExpect(jsonPath("$.cerrada").value(true));
 
-        mvc.perform(put("/api/v1/inventario-inicial/1").header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS))
+        mvc.perform(put("/api/v1/inventario-inicial/1").header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":6}]}".formatted(ron)))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.codigo").value("CARGA_INICIAL_CERRADA"));
@@ -165,7 +165,7 @@ class InventarioInicialIT {
     }
 
     private ResultActions guardar(RolCodigo rol, String renglones) throws Exception {
-        return pedir(put(RUTA).contentType(MediaType.APPLICATION_JSON).content("{\"renglones\":" + renglones + "}"), rol);
+        return pedir(put(RUTA).header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content("{\"renglones\":" + renglones + "}"), rol);
     }
 
     private ResultActions pedir(MockHttpServletRequestBuilder pedido, RolCodigo rol) throws Exception {

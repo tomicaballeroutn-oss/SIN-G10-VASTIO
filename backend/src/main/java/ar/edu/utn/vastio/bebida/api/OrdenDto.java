@@ -59,14 +59,14 @@ public final class OrdenDto {
         }
     }
 
-    /** {@code comprometido}: lo que tienen a retirar las órdenes vigentes de otros eventos próximos. */
+    /** {@code comprometido}: lo pendiente de otras órdenes vigentes del depósito, desde hoy hasta dentro de 15 días inclusive. */
     public record RenglonOrden(long bebidaId, String nombre, String presentacion, String unidad, short unidadesPorBulto,
-            boolean activa, BigDecimal sugerida, BigDecimal aRetirar, BigDecimal comprometido) {
+            boolean activa, BigDecimal sugerida, BigDecimal aRetirar, BigDecimal comprometido, BigDecimal fisico, BigDecimal disponible, BigDecimal pendiente, BigDecimal faltante) {
         static RenglonOrden de(Renglon r) {
             Bebida b = r.detalle().getBebida();
             return new RenglonOrden(b.getId(), b.getNombre(), b.getPresentacion(), b.getUnidad().getNombre(),
                     b.getUnidadesPorBulto(), b.isActivo(), r.detalle().getCantidadSugerida(), r.detalle().getCantidadARetirar(),
-                    r.comprometido());
+                    r.comprometido(), r.fisico(), r.disponible(), r.pendiente(), r.faltante());
         }
     }
 

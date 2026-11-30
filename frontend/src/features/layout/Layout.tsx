@@ -1,5 +1,6 @@
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { IconButton, Logo, Nav } from '../../ds';
+import { OperacionesPendientes } from '../bebidas/OperacionesPendientes';
 import { Campana } from '../notificaciones/Campana';
 import { AvisosDeSesion } from '../sesion/AvisosDeSesion';
 import { useSesion } from '../sesion/contexto';
@@ -64,6 +65,7 @@ export function Layout() {
             <Campana />
           </div>
         )}
+        {!usuario.debeCambiarContrasena && <OperacionesPendientes key={usuario.id} />}
         <Outlet />
         <BotonSubir />
       </main>

@@ -21,20 +21,34 @@ const BEBIDA: Bebida = { id: 12, nombre: 'Fernet Branca', presentacion: '750 ml'
   unidad: { id: 1, nombre: 'Caja', esBotella: false }, unidadesPorBulto: 6, stockMinimo: null,
   codigos: [{ codigo: '17790000000016', unidades: 6 }], activo: true, fechaBaja: null };
 const PANTALLA: PantallaPreparacion = { evento: { id: 5, codigo: 'EV-5', nombre: 'Bruno y Martina', estado: 'CONFIRMADO' }, madre: MADRE,
-  circuitos: [{ barra: BARRA, abastecimiento: DESTINO, requierePreparacion: true }], historial: [], orden: null };
+  circuitos: [{ barra: BARRA, abastecimiento: DESTINO, requierePreparacion: true }], historial: [], orden: null,
+  stock: { 12: { fisico: 18, comprometido: 0, disponible: 18 } } };
 const PREPARACION: Preparacion = { id: 90, eventoId: 5, barra: BARRA, origen: MADRE, destino: DESTINO,
-  usuario: { id: 1, nombre: 'Tomi Compras' }, fechaHora: '2026-10-19T15:00:00-03:00',
+  usuario: { id: 1, nombre: 'Tomi Compras' }, fechaHora: '2026-10-19T15:00:00-03:00', avisoCompromisos: null,
   renglones: [{ bebidaId: 12, nombre: 'Fernet Branca', presentacion: '750 ml', unidad: 'Caja', unidadesPorBulto: 6, cantidad: 13 }] };
 
 function backend(roles: Rol[] = ['COMPRAS'], pantalla = PANTALLA, post?: (p: Pedido) => Response | Promise<Response>) {
-  return backendFalso(sesionDe(roles), (p) => {
+  let actual = pantalla;
+  return backendFalso(sesionDe(roles), async (p) => {
     if (p.ruta === '/eventos/5') return json(200, fichaDePrueba({ estado: 'CONFIRMADO' }));
     if (p.ruta === '/bebidas') return json(200, [BEBIDA, { ...BEBIDA, id: 13, nombre: 'Gin inactivo', activo: false }]);
-    if (p.ruta === '/eventos/5/preparaciones') return p.metodo === 'POST' ? (post?.(p) ?? json(201, PREPARACION)) : json(200, pantalla);
+    if (p.ruta === '/eventos/5/preparaciones/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
+    if (p.ruta === '/eventos/5/preparaciones') {
+      if (p.metodo === 'GET') return json(200, actual);
+      const respuesta = await (post?.(p) ?? json(201, PREPARACION));
+      if (respuesta.ok) {
+        const registrada = await respuesta.clone().json() as Preparacion;
+        actual = { ...actual, historial: [registrada], stock: { 12: { fisico: 5, comprometido: 0, disponible: 5 } } };
+      }
+      return respuesta;
+    }
     return undefined;
   });
 }
-beforeEach(() => _reiniciarCliente());
+beforeEach(() => {
+  localStorage.clear();
+  _reiniciarCliente();
+});
 
 it('muestra la orden de preparación como referencia, sin precargarla', async () => {
   backend(['COMPRAS'], { ...PANTALLA, orden: { estado: 'CONFIRMADA', renglones: [
@@ -95,6 +109,30 @@ describe('B5-04 · preparación', () => {
     expect(llamadas[0][1]?.body).toEqual(llamadas[1][1]?.body);
     expect((llamadas[0][1]?.headers as Record<string,string>)['Idempotency-Key']).toEqual((llamadas[1][1]?.headers as Record<string,string>)['Idempotency-Key']);
   });
+  it('muestra los saldos y un rechazo por faltantes permite corregir la carga', async () => {
+    backend(['COMPRAS'], { ...PANTALLA, stock: { 12: { fisico: 9, comprometido: 3, disponible: 6 } } },
+      () => problema(422, 'STOCK_INSUFICIENTE', 'Fernet Branca: existente 9, solicitado 13, faltan 4 botellas.'));
+    const u = await cargar();
+    expect(screen.getByText(/Stock físico 9 · Comprometido 3 · Disponible 6/)).toBeVisible();
+    expect(screen.getByText('Faltan 4 botellas para este retiro.')).toBeVisible();
+    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(await screen.findByText(/existente 9, solicitado 13, faltan 4/)).toBeVisible();
+    expect(screen.queryByText(/No sabemos si la operación se confirmó/)).not.toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Volver a editar' }));
+    expect(screen.getByRole('group', { name: 'Cantidad de Fernet Branca' })).toBeVisible();
+  });
+
+  it('informa que el retiro usó stock comprometido y vuelve a consultar existencias', async () => {
+    const f = backend(['COMPRAS'], { ...PANTALLA, stock: { 12: { fisico: 18, comprometido: 10, disponible: 8 } } },
+      () => json(201, { ...PREPARACION, avisoCompromisos: 'Esta preparación afecta compromisos de otros eventos.' }));
+    const u = await cargar();
+    expect(screen.getByText('Esta preparación puede usar stock comprometido por otros eventos.')).toBeVisible();
+    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(await screen.findByText('Esta preparación afecta compromisos de otros eventos.')).toBeVisible();
+    await waitFor(() => expect(f.mock.calls.filter(([url, options]) =>
+      url.endsWith('/preparaciones') && options?.method === 'GET')).toHaveLength(2));
+  });
+
   it('permite volver a editar ante un rechazo confirmado', async () => {
     backend(['COMPRAS'], PANTALLA, () => problema(409, 'CIRCUITO_CAMBIADO', 'Cambió el circuito. Revisá la preparación.'));
     const u = await cargar(); await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
@@ -106,7 +144,7 @@ describe('B5-04 · preparación', () => {
     [0, 409, 'ESTADO_NO_PERMITE'],
     [500, 409, 'CIRCUITO_CAMBIADO'],
     [500, 422, 'BEBIDA_DADA_DE_BAJA'],
-  ])('recupera la edición sin perder cantidades después de %s y %s %s', async (primero, status, codigo) => {
+  ])('conserva la misma preparación tras una respuesta incierta %s y un rechazo %s %s', async (primero, status, codigo) => {
     let numero = 0;
     const f = backend(['COMPRAS'], PANTALLA, () => {
       if (++numero === 1) {
@@ -120,21 +158,17 @@ describe('B5-04 · preparación', () => {
     await screen.findByText(/No sabemos si la operación se confirmó/);
     await u.click(screen.getByRole('button', { name: 'Recuperar preparación' }));
     await screen.findByText('La preparación no se registró.');
-    expect(screen.queryByText(/No sabemos si la operación se confirmó/)).not.toBeInTheDocument();
-    await u.click(screen.getByRole('button', { name: 'Volver a editar' }));
-    const grupo = screen.getByRole('group', { name: 'Cantidad de Fernet Branca' });
-    expect(within(grupo).getAllByRole('textbox').map((x) => (x as HTMLInputElement).value)).toEqual(['2', '1']);
-    await u.click(within(grupo).getAllByRole('button', { name: 'Sumar 1' })[1]);
-    await u.click(screen.getByRole('button', { name: 'Revisar preparación' }));
-    await u.click(screen.getByRole('button', { name: 'Registrar preparación' }));
+    expect(screen.getByText(/No sabemos si la operación se confirmó/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Volver a editar' })).toBeDisabled();
+    await u.click(screen.getByRole('button', { name: 'Recuperar preparación' }));
     await screen.findByText('Preparación registrada en Transición Avril.');
     const posts = f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST');
     const clave = (i: number) => (posts[i][1]?.headers as Record<string, string>)['Idempotency-Key'];
     expect(posts).toHaveLength(3);
     expect(clave(0)).toBe(clave(1));
     expect(posts[0][1]?.body).toBe(posts[1][1]?.body);
-    expect(clave(2)).not.toBe(clave(0));
-    expect(JSON.parse(String(posts[2][1]?.body)).renglones[0].cantidad).toBe(14);
+    expect(clave(2)).toBe(clave(0));
+    expect(posts[2][1]?.body).toBe(posts[0][1]?.body);
   });
   it.each([[403, 'SIN_PERMISO'], [409, 'CLAVE_REUTILIZADA'], [409, 'DESCONOCIDO'], [500, 'ERROR_INTERNO']])(
     'mantiene la operación incierta ante %s %s sin crear otra clave', async (status, codigo) => {
@@ -187,7 +221,7 @@ describe('B5-04 · preparación', () => {
     await cargar();
     const boton = screen.getByRole('button', { name: 'Registrar preparación' });
     act(() => { fireEvent.click(boton); fireEvent.click(boton); });
-    expect(f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST')).toHaveLength(1);
+    await waitFor(() => expect(f.mock.calls.filter(([ruta, init]) => ruta.endsWith('/preparaciones') && init?.method === 'POST')).toHaveLength(1));
     await act(async () => { resolver(json(201, PREPARACION)); });
     await screen.findByText('Preparación registrada en Transición Avril.');
   });

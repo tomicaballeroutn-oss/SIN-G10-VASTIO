@@ -55,6 +55,22 @@ describe('cliente de la API', () => {
     expect(authorizationDe(1)).toBe('Bearer t1');
   });
 
+  it('una renovación con otra cuenta no reenvía la operación de stock', async () => {
+    const otra = sesion('otro-token');
+    otra.usuario.id = 2;
+    fetchMock.mockResolvedValueOnce(json(200, sesion('original')))
+      .mockResolvedValueOnce(problema(401, 'SESION_VENCIDA', 'Renová la sesión.'))
+      .mockResolvedValueOnce(json(200, otra));
+
+    await iniciarSesion('lucia', 'clave');
+    await expect(api('/ajustes/rotura', {
+      metodo: 'POST', cuerpo: { cantidad: 1 }, cabeceras: { 'Idempotency-Key': 'rotura-1' }, usuarioId: 1,
+    })).rejects.toMatchObject({ codigo: 'SESION_CAMBIO' });
+
+    expect(fetchMock.mock.calls.filter(([ruta]) => String(ruta).endsWith('/ajustes/rotura'))).toHaveLength(1);
+    expect(authorizationDe(1)).toBe('Bearer original');
+  });
+
   it('si el token venció, renueva la sesión y reintenta una vez', async () => {
     fetchMock
       .mockResolvedValueOnce(json(200, sesion('viejo')))

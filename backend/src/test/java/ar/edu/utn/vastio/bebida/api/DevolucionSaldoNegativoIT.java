@@ -74,7 +74,7 @@ class DevolucionSaldoNegativoIT {
     @CsvSource({"0,0", "1,0", "0,1", "1,1"})
     void saldoNegativoRechazaCerosYPositivosSinConsumoNiEfectos(int devuelto, int remanente) throws Exception {
         retirar(otra, 3);
-        rotura(otra, 6);
+        jdbc.update("UPDATE stock_ubicacion SET cantidad = -3 WHERE ubicacion_id = ? AND bebida_id = ?", barra, otra);
         assertThat(saldo(barra, otra)).isEqualByComparingTo("-3");
         Map<String, List<Map<String, Object>>> antes = persistido();
 
@@ -92,7 +92,7 @@ class DevolucionSaldoNegativoIT {
     @Test
     void omitirLaBebidaNoEvitaLaValidacionNiHabilitaElCierre() throws Exception {
         retirar(otra, 3);
-        rotura(otra, 6);
+        jdbc.update("UPDATE stock_ubicacion SET cantidad = -3 WHERE ubicacion_id = ? AND bebida_id = ?", barra, otra);
         devolver("").andExpect(status().isUnprocessableContent());
         jdbc.update("UPDATE evento SET estado='REALIZADO' WHERE evento_id=?", evento);
         long orden = jdbc.queryForObject("""
@@ -117,7 +117,7 @@ class DevolucionSaldoNegativoIT {
     void revierteLosMovimientosDeUnRenglonAnteriorSiOtroTieneSaldoNegativo() throws Exception {
         retirar(bebida, 6);
         retirar(otra, 3);
-        rotura(otra, 6);
+        jdbc.update("UPDATE stock_ubicacion SET cantidad = -3 WHERE ubicacion_id = ? AND bebida_id = ?", barra, otra);
         Map<String, List<Map<String, Object>>> antes = persistido();
 
         // Se procesa A antes de Z: había que deshacer DEVOLUCION, REMANENTE, CONSUMO y los saldos del primer renglón.
@@ -128,6 +128,37 @@ class DevolucionSaldoNegativoIT {
         assertThat(saldo(barra, bebida)).isEqualByComparingTo("6");
         assertThat(saldo(barra, otra)).isEqualByComparingTo("-3");
         assertThat(estadoEntrega()).isEqualTo("ABIERTA");
+    }
+
+    @Test
+    void unaTransicionCompartidaConservaElStockDelOtroEventoYRevierteLaDevolucion() throws Exception {
+        retirar(bebida, 2); // Stock general anterior a las preparaciones.
+        long otro = escenario.evento("avril", LocalDate.of(2042, 1, 1).plusDays(evento), "noche", "CONFIRMADO",
+                personas.de(RolCodigo.VENDEDORA), personas.de(RolCodigo.PLANNER), "Otra preparación " + evento);
+        jdbc.update("INSERT INTO stock_ubicacion (ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (1,?,9,now())", bebida);
+        preparar(otro, 6);
+        preparar(evento, 3);
+
+        Map<String, List<Map<String, Object>>> antes = persistido();
+        BigDecimal saldoCompartido = saldo(transicion, bebida);
+        devolver(renglon(bebida, 1, 0), "{\"bebidaId\":%d,\"cantidad\":4}".formatted(bebida))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.codigo").value("DEVOLUCION_FUERA_DEL_EVENTO"));
+        assertThat(persistido()).isEqualTo(antes);
+        assertThat(estadoEntrega()).isEqualTo("ABIERTA");
+
+        devolver(renglon(bebida, 1, 0), "{\"bebidaId\":%d,\"cantidad\":3}".formatted(bebida))
+                .andExpect(status().isCreated());
+        assertThat(saldo(transicion, bebida)).isEqualByComparingTo(saldoCompartido.subtract(BigDecimal.valueOf(3)));
+        assertThat(saldo(transicion, bebida)).isGreaterThanOrEqualTo(BigDecimal.valueOf(6));
+    }
+
+    private void preparar(long eventoId, int cantidad) throws Exception {
+        String cuerpo = "{\"barraId\":%d,\"destinoId\":%d,\"renglones\":[{\"bebidaId\":%d,\"cantidad\":%d}]}"
+                .formatted(barra, transicion, bebida, cantidad);
+        mvc.perform(post("/api/v1/eventos/{id}/preparaciones", eventoId).header("Authorization", autorizacion)
+                        .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isCreated());
     }
 
     @ParameterizedTest
@@ -154,6 +185,7 @@ class DevolucionSaldoNegativoIT {
         String preparacion = """
                 {"barraId":%d,"destinoId":%d,"renglones":[{"bebidaId":%d,"cantidad":12}]}"""
                 .formatted(barra, transicion, bebida);
+        jdbc.update("INSERT INTO stock_ubicacion (ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (1,?,12,now())", bebida);
         for (int intento = 0; intento < 2; intento++) {
             mvc.perform(post("/api/v1/eventos/{id}/preparaciones", evento).header("Authorization", autorizacion)
                             .header("Idempotency-Key", "preparacion-unica").contentType(MediaType.APPLICATION_JSON).content(preparacion))
@@ -162,8 +194,7 @@ class DevolucionSaldoNegativoIT {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM preparacion_evento WHERE evento_id=?", Integer.class, evento)).isEqualTo(1);
         jdbc.update("UPDATE evento SET estado='EN_CURSO' WHERE evento_id=?", evento);
         retirar(bebida, 6);
-        // El saldo del depósito madre puede ser negativo: la corrección no prohíbe ni altera ese comportamiento.
-        assertThat(saldo((short) 1, bebida)).isEqualByComparingTo("-12");
+        assertThat(saldo((short) 1, bebida)).isEqualByComparingTo("0");
         devolver(renglon(bebida, 2, 1), "{\"bebidaId\":%d,\"cantidad\":6}".formatted(bebida))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.consumo[0].consumo").value(3));
         assertThat(cantidadConsumos()).isEqualTo(1);
@@ -194,6 +225,9 @@ class DevolucionSaldoNegativoIT {
     }
 
     private void retirar(long id, int cantidad) throws Exception {
+        jdbc.update("""
+                INSERT INTO stock_ubicacion (ubicacion_id,bebida_id,cantidad,fecha_actualizacion)
+                VALUES (?,?,?,now()) ON CONFLICT DO NOTHING""", transicion, id, cantidad);
         operar("eventos/" + evento + "/entregas/" + barra + "/retiros",
                 "{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":%d}]}".formatted(id, cantidad)).andExpect(status().isCreated());
     }
@@ -215,7 +249,7 @@ class DevolucionSaldoNegativoIT {
     }
 
     private ResultActions operar(String ruta, String cuerpo) throws Exception {
-        var pedido = post("/api/v1/" + ruta).header("Authorization", autorizacion);
+        var pedido = post("/api/v1/" + ruta).header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header("Authorization", autorizacion);
         if (cuerpo != null) pedido.contentType(MediaType.APPLICATION_JSON).content(cuerpo);
         return mvc.perform(pedido);
     }

@@ -2,6 +2,7 @@ package ar.edu.utn.vastio.bebida.api;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import jakarta.validation.Valid;
 
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -27,6 +29,7 @@ import ar.edu.utn.vastio.bebida.aplicacion.EntregaService;
 import ar.edu.utn.vastio.bebida.aplicacion.EntregaService.PantallaEntrega;
 import ar.edu.utn.vastio.bebida.aplicacion.EntregaService.Retiro;
 import ar.edu.utn.vastio.comun.seguridad.Permisos;
+import ar.edu.utn.vastio.comun.errores.ProblemaException;
 import ar.edu.utn.vastio.comun.seguridad.UsuarioActual;
 import ar.edu.utn.vastio.usuarios.aplicacion.UsuarioService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -43,9 +46,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class EntregaController {
 
     private final EntregaService entregas;
+    private final OperacionStockIdempotente idempotencia;
     private final UsuarioService usuarios;
 
-    public EntregaController(EntregaService entregas, UsuarioService usuarios) {
+    public EntregaController(EntregaService entregas, UsuarioService usuarios, OperacionStockIdempotente idempotencia) {
+        this.idempotencia = idempotencia;
         this.entregas = entregas;
         this.usuarios = usuarios;
     }
@@ -73,10 +78,32 @@ public class EntregaController {
             siguientes, RETIRO_ADICIONAL en la misma entrega. Sale de la ubicación de abastecimiento de la barra o, con
             directo=true y si la barra lo permite, del depósito madre. Bebidas activas, sin repetir, en botellas enteras.
             Si la barra tiene abierta la entrega de otro evento, 409 («Primero registrá la devolución de …»). Un saldo
-            negativo se acepta y avisa a Compras y Administración (ALERTA_STOCK). Devuelve la entrega actualizada.""")
+            insuficiente bloquea el retiro con 422. Requiere Idempotency-Key. Devuelve la entrega actualizada.""")
     public EntregaResponse retirar(@PathVariable long eventoId, @PathVariable short barraId,
-            @Valid @RequestBody RetiroRequest pedido, @AuthenticationPrincipal Jwt jwt) {
-        return respuesta(entregas.retirar(eventoId, barraId, pedido.datos(), UsuarioActual.de(jwt)));
+            @RequestHeader("Idempotency-Key") String clave,
+            @Valid @RequestBody RetiroRequest pedido,
+            @AuthenticationPrincipal Jwt jwt) {
+        UsuarioActual quien = UsuarioActual.de(jwt);
+        try {
+            return idempotencia.ejecutar("retiro/" + eventoId + "/" + barraId, quien.id(), clave, pedido, EntregaResponse.class,
+                    () -> respuesta(entregas.retirar(eventoId, barraId, pedido.datos(), quien)),
+                    () -> entregas.autorizarRetiro(eventoId, barraId, quien));
+        } catch (ProblemaException ex) {
+            throw stockSegunPerfil(quien, ex);
+        }
+    }
+
+    @PostMapping("/eventos/{eventoId}/entregas/{barraId}/retiros/resolucion")
+    @ResponseStatus(HttpStatus.CREATED)
+    public EntregaResponse resolverRetiro(@PathVariable long eventoId, @PathVariable short barraId,
+            @RequestHeader("Idempotency-Key") String clave, @AuthenticationPrincipal Jwt jwt) {
+        UsuarioActual quien = UsuarioActual.de(jwt);
+        try {
+            return idempotencia.resolver("retiro/" + eventoId + "/" + barraId, quien.id(), clave, EntregaResponse.class,
+                    () -> entregas.autorizarRetiro(eventoId, barraId, quien));
+        } catch (ProblemaException ex) {
+            throw stockSegunPerfil(quien, ex);
+        }
     }
 
     @PostMapping("/eventos/{eventoId}/entregas/{barraId}/devolucion")
@@ -90,8 +117,21 @@ public class EntregaController {
             barra antes de devolver) − devuelto − remanente.""")
     public DevolucionResponse devolver(@PathVariable long eventoId, @PathVariable short barraId,
             @Valid @RequestBody DevolucionRequest pedido, @AuthenticationPrincipal Jwt jwt) {
-        DevolucionRegistrada registrada = entregas.devolver(eventoId, barraId, pedido.datos(), UsuarioActual.de(jwt));
-        return DevolucionResponse.de(registrada, nombres(registrada.pantalla()));
+        UsuarioActual quien = UsuarioActual.de(jwt);
+        try {
+            DevolucionRegistrada registrada = entregas.devolver(eventoId, barraId, pedido.datos(), quien);
+            return DevolucionResponse.de(registrada, nombres(registrada.pantalla()));
+        } catch (ProblemaException ex) {
+            throw stockSegunPerfil(quien, ex);
+        }
+    }
+
+    private ProblemaException stockSegunPerfil(UsuarioActual quien, ProblemaException ex) {
+        if ("STOCK_INSUFICIENTE".equals(ex.getCodigo()) && !quien.tieneAlguno(Set.of("DIRECCION", "COORDINACION", "COMPRAS"))) {
+            return ProblemaException.reglaDeNegocio("STOCK_INSUFICIENTE",
+                    "El stock del origen no alcanza para esta operación. Revisá las cantidades o avisá a Compras.");
+        }
+        return ex;
     }
 
     private Map<Long, String> nombres(PantallaEntrega pantalla) {

@@ -10,7 +10,9 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.EntityManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService;
 import ar.edu.utn.vastio.agenda.aplicacion.ConsultaEventoService.EventoOperativo;
@@ -23,7 +25,7 @@ import ar.edu.utn.vastio.notificaciones.aplicacion.NotificacionService;
 import ar.edu.utn.vastio.notificaciones.dominio.TipoNotificacion;
 import ar.edu.utn.vastio.usuarios.dominio.RolCodigo;
 
-/** B5-04. Un traspaso por solicitud, sin órdenes, reservas ni entregas a barra. */
+/** Traspasos de preparación desde el depósito madre para un evento. */
 @Service
 @Transactional(readOnly = true)
 public class PreparacionService {
@@ -36,13 +38,16 @@ public class PreparacionService {
     private final OperacionEventoService operaciones;
     private final NotificacionService avisos;
     private final OrdenPreparacionRepository ordenes;
+    private final CompromisosStock compromisos;
     private final EntityManager em;
     private final Clock reloj;
+    private final JdbcTemplate jdbc;
 
     public PreparacionService(PreparacionRepository preparaciones, MovimientoStockRepository movimientos,
             MovimientoService motor, UbicacionRepository ubicaciones, BebidaRepository bebidas,
             ConsultaEventoService consultas, OperacionEventoService operaciones, NotificacionService avisos,
-            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj) {
+            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj, CompromisosStock compromisos, JdbcTemplate jdbc) {
+        this.compromisos = compromisos;
         this.ordenes = ordenes;
         this.preparaciones = preparaciones;
         this.movimientos = movimientos;
@@ -54,6 +59,7 @@ public class PreparacionService {
         this.avisos = avisos;
         this.em = em;
         this.reloj = reloj;
+        this.jdbc = jdbc;
     }
 
     public record Renglon(long bebidaId, BigDecimal cantidad) { }
@@ -63,32 +69,34 @@ public class PreparacionService {
     public record Circuito(Ubicacion barra, Ubicacion abastecimiento) { }
     /** {@code orden}: la orden de preparación vigente, como referencia (docs/sprints/sprint-4.md, decisión 25); null si no hay. */
     public record Pantalla(EventoOperativo evento, Ubicacion madre, List<Circuito> circuitos, List<Registrada> historial,
-            OrdenPreparacion orden) { }
+            OrdenPreparacion orden, Map<Long, Stock> stock) { }
+    public record Stock(BigDecimal fisico, BigDecimal comprometido, BigDecimal disponible) { }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Pantalla pantalla(long eventoId) {
         EventoOperativo evento = consultas.operativo(eventoId);
         List<Circuito> circuitos = ubicaciones.findByTipoAndSalonIdAndActivoTrue(TipoUbicacion.BARRA, evento.salonId())
                 .stream().sorted(Comparator.comparing(Ubicacion::getNombre)).map(b -> new Circuito(b, b.getAbastecimiento())).toList();
-        return new Pantalla(evento, ubicaciones.findFirstByTipoAndActivoTrue(TipoUbicacion.DEPOSITO).orElse(null), circuitos,
+        Ubicacion madre = ubicaciones.findFirstByTipoAndActivoTrue(TipoUbicacion.DEPOSITO).orElse(null);
+        return new Pantalla(evento, madre, circuitos,
                 preparaciones.findByEventoIdOrderByIdDesc(eventoId).stream().map(this::registrada).toList(),
-                ordenes.vigenteConRenglones(eventoId).orElse(null));
+                ordenes.vigenteConRenglones(eventoId).orElse(null),
+                madre == null ? Map.of() : stock(madre.getId(), eventoId));
     }
 
     @Transactional
     public Resultado registrar(long eventoId, String clave, Datos datos, long usuarioId) {
-        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
-            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir la preparación antes de registrar.");
-        }
+        validarClave(clave);
         validarCantidades(datos);
         String huella = huella(datos);
-        // Serializa también solicitudes con una clave nueva para este evento. Se refresca después de esperar.
+        // El mismo bloqueo ordena tanto la preparación como la resolución de sus claves.
         EventoOperativo evento = operaciones.bloquear(eventoId);
-        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndClave(eventoId, clave);
+        verificarCancelacion(eventoId, clave, usuarioId);
+        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndUsuarioIdAndClave(eventoId, usuarioId, clave);
         if (anterior.isPresent()) {
             if (!anterior.get().getHuella().equals(huella)) {
                 throw ProblemaException.conflicto("CLAVE_REUTILIZADA", "Esta confirmación corresponde a otra carga. Recuperá la preparación anterior.");
             }
-            // Antes de estado, actividad del catálogo o configuración: recuperar un commit nunca vuelve a mover stock.
             return new Resultado(registrada(anterior.get()), true);
         }
         if (evento.estado() != EstadoEvento.CONFIRMADO && evento.estado() != EstadoEvento.EN_CURSO) {
@@ -112,20 +120,47 @@ public class PreparacionService {
             if (!activa) throw regla("BEBIDA_DADA_DE_BAJA", "%s está dada de baja. Sacala de la preparación.".formatted(b.descripcion()));
             porId.put(b.getId(), b);
         }
-        PreparacionEvento p = preparaciones.save(new PreparacionEvento(eventoId, barra, madre, destino, usuarioId,
-                OffsetDateTime.now(reloj), clave, huella));
-        List<String> negativos = new ArrayList<>();
+        var comprometido = compromisos.consultar(madre.getId(), eventoId).comprometido();
+        List<String> faltantes = new ArrayList<>();
+        List<String> conflictos = new ArrayList<>();
         for (Renglon r : datos.renglones()) {
-            var resultado = motor.registrar(MovimientoStock.preparacion(porId.get(r.bebidaId()), r.cantidad().setScale(2), p));
-            if (resultado.saldoOrigen().signum() < 0) negativos.add(porId.get(r.bebidaId()).descripcion());
+            Bebida bebida = porId.get(r.bebidaId());
+            BigDecimal fisico = motor.saldo(madre, r.bebidaId());
+            if (fisico.compareTo(r.cantidad()) < 0) {
+                faltantes.add(MovimientoService.faltante(bebida, fisico, r.cantidad()));
+                continue;
+            }
+            CompromisosStock.agregarConflicto(conflictos, bebida, fisico,
+                    comprometido.getOrDefault(r.bebidaId(), BigDecimal.ZERO), r.cantidad());
         }
-        if (!negativos.isEmpty()) {
-            String mensaje = "Saldo negativo en %s después de preparar %s: %s. Falta registrar un movimiento."
-                    .formatted(madre.getNombre(), evento.nombre(), String.join(", ", negativos));
-            avisos.notificar(null, TipoNotificacion.ALERTA_STOCK, mensaje.length() > 255 ? mensaje.substring(0, 254) + "…" : mensaje,
+        if (!faltantes.isEmpty()) {
+            throw MovimientoService.stockInsuficiente(madre, String.join(" · ", faltantes));
+        }
+        String aviso = conflictos.isEmpty() ? null
+                : "Esta preparación afecta compromisos de otros eventos. " + String.join(" · ", conflictos) + ".";
+        PreparacionEvento p = preparaciones.save(new PreparacionEvento(eventoId, barra, madre, destino, usuarioId,
+                OffsetDateTime.now(reloj), clave, huella, aviso));
+        for (Renglon r : datos.renglones()) {
+            motor.registrar(MovimientoStock.preparacion(porId.get(r.bebidaId()), r.cantidad().setScale(2), p));
+        }
+        if (aviso != null) {
+            avisos.notificar(eventoId, TipoNotificacion.ALERTA_STOCK,
+                    CompromisosStock.resumenAviso(aviso),
                     usuarioId, List.of(RolCodigo.COMPRAS, RolCodigo.ADMINISTRACION));
         }
         return new Resultado(registrada(p), false);
+    }
+
+    private Map<Long, Stock> stock(short origenId, long eventoId) {
+        var comprometido = compromisos.consultar(origenId, eventoId).comprometido();
+        Map<Long, Stock> stock = new HashMap<>();
+        comprometido.forEach((id, saldo) -> stock.put(id, new Stock(BigDecimal.ZERO, saldo, BigDecimal.ZERO)));
+        for (var saldo : bebidas.saldosDe(origenId)) {
+            BigDecimal reservado = comprometido.getOrDefault(saldo.getBebidaId(), BigDecimal.ZERO);
+            stock.put(saldo.getBebidaId(), new Stock(saldo.getCantidad(), reservado,
+                    saldo.getCantidad().subtract(reservado).max(BigDecimal.ZERO)));
+        }
+        return stock;
     }
 
     private Registrada registrada(PreparacionEvento p) {
@@ -156,6 +191,37 @@ public class PreparacionService {
         if (!madre.isActivo() || !destino.isActivo() || destino.getTipo() != TipoUbicacion.TRANSICION
                 || !barra.getAbastecimiento().getId().equals(destino.getId())) {
             throw ProblemaException.conflicto("CIRCUITO_CAMBIADO", "Cambió el abastecimiento de la barra o el destino está inactivo. Volvé a cargar la preparación.");
+        }
+    }
+
+    @Transactional(noRollbackFor = OperacionStockCancelada.class)
+    public Registrada resolver(long eventoId, String clave, long usuarioId) {
+        validarClave(clave);
+        operaciones.bloquear(eventoId);
+        verificarCancelacion(eventoId, clave, usuarioId);
+        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndUsuarioIdAndClave(eventoId, usuarioId, clave);
+        if (anterior.isPresent()) {
+            return registrada(anterior.get());
+        }
+        jdbc.update("""
+                INSERT INTO operacion_stock_idempotente (alcance, usuario_id, clave, huella, cancelada)
+                VALUES (?, ?, ?, repeat('0', 64), true)
+                """, "preparacion/" + eventoId, usuarioId, clave);
+        throw new OperacionStockCancelada();
+    }
+
+    private void verificarCancelacion(long eventoId, String clave, long usuarioId) {
+        boolean cancelada = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM preparacion_evento_cancelada WHERE evento_id = ? AND clave = ?)
+                    OR EXISTS (SELECT 1 FROM operacion_stock_idempotente
+                        WHERE alcance = ? AND usuario_id = ? AND clave = ? AND cancelada)
+                """, Boolean.class, eventoId, clave, "preparacion/" + eventoId, usuarioId, clave));
+        if (cancelada) throw new OperacionStockCancelada();
+    }
+
+    private void validarClave(String clave) {
+        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
+            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir la preparación antes de registrar.");
         }
     }
 

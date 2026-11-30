@@ -43,6 +43,10 @@ export interface RenglonOrden {
   aRetirar: number;
   /** Lo que tienen a retirar las órdenes vigentes de otros eventos de los próximos 15 días. */
   comprometido: number;
+  fisico: number;
+  disponible: number;
+  pendiente: number;
+  faltante: number;
 }
 
 export interface Orden {

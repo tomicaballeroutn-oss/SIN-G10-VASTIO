@@ -33,7 +33,7 @@ class RecuentoSinSaldoTest {
     private final BebidaRepository bebidas = mock(BebidaRepository.class);
     private final CatalogoService catalogos = mock(CatalogoService.class);
     private final NotificacionService notificaciones = mock(NotificacionService.class);
-    private final AjusteService servicio = new AjusteService(ubicaciones, bebidas, movimientos, movimientoService, catalogos, notificaciones);
+    private final AjusteService servicio = new AjusteService(ubicaciones, bebidas, movimientos, movimientoService, catalogos);
 
     @BeforeEach
     void catalogo() {

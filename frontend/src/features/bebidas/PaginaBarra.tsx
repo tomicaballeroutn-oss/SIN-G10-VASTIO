@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { cierres, type EventoPorCerrar } from '../../api/cierres';
-import { entregas, type BebidaParaRetiro, type Devolucion, type Entrega, type EventoDeLaJornada } from '../../api/entregas';
+import { entregas, type BebidaParaRetiro, type DatosRetiro, type Devolucion, type Entrega, type EventoDeLaJornada } from '../../api/entregas';
 import { useDatos, useEnvio } from '../../api/useDatos';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import {
   Alert, Button, CantidadEnCajas, Card, Combobox, Dialog, EmptyState, ESTADO_POR_CODIGO, ESTADOS, IconButton, LectorCodigo,
   MovementCard, SalonTag, Select, StatusChip, Switch, cantidadLegible, type ComboboxOption, type SalonId,
@@ -207,7 +208,7 @@ function ContenidoEntrega({ entrega, alRegistrar }: { entrega: Entrega; alRegist
         </div>
       )}
 
-      {enCurso && !cerrada && <NuevoRetiro entrega={entrega} alRegistrar={alRegistrar} />}
+      <NuevoRetiro entrega={entrega} habilitado={enCurso && !cerrada} alRegistrar={alRegistrar} />
     </>
   );
 }
@@ -247,7 +248,7 @@ function YaEntregado({ entrega }: { entrega: Entrega }) {
   );
 }
 
-function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: (e: Entrega) => void }) {
+function NuevoRetiro({ entrega, habilitado, alRegistrar }: { entrega: Entrega; habilitado: boolean; alRegistrar: (e: Entrega) => void }) {
   const [renglones, setRenglones] = useState<Renglon[]>([]);
   const [buscar, setBuscar] = useState('');
   const [directo, setDirecto] = useState(false);
@@ -258,6 +259,9 @@ function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: 
   const [aviso, setAviso] = useState<string | null>(null);
   const { guardando, error, enviar, limpiarError } = useEnvio();
 
+  const [avisoCompromisos, setAvisoCompromisos] = useState<string | null>(null);
+  const operacionStock = useOperacionStock("retiro", [entrega.evento.id, entrega.barra.id].join("/"),
+    (pedido: DatosRetiro, clave, usuarioId, resolver) => entregas.retirar(entrega.evento.id, entrega.barra.id, pedido, clave, usuarioId, resolver));
   const primero = entrega.estadoEntrega === null;
   const origen = directo && entrega.depositoMadre ? entrega.depositoMadre : entrega.origen;
   const agregadas = new Set(renglones.map((r) => r.bebida.id));
@@ -298,23 +302,39 @@ function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: 
   }
 
   async function registrar() {
-    const nueva = await enviar(() => entregas.retirar(entrega.evento.id, entrega.barra.id, {
+    const recuperada = operacionStock.pendiente;
+    const resultado = await enviar(() => recuperada ? operacionStock.recuperar() : operacionStock.iniciar({
       directo: directo && !!entrega.depositoMadre,
       renglones: renglones.map((r) => ({ bebidaId: r.bebida.id, cantidad: r.cantidad })),
     }));
-    if (nueva) {
-      setAviso(`${primero ? 'Entrega registrada' : 'Retiro adicional registrado'}: ${resumenDeSalida(renglones, entrega.barra.nombre)}`);
+    if (resultado) {
+      const nueva = resultado.respuesta;
+      setAvisoCompromisos(nueva.avisoCompromisos ?? null);
+      setAviso(recuperada ? "Retiro recuperado." : `${primero ? 'Entrega registrada' : 'Retiro adicional registrado'}: ${resumenDeSalida(renglones, entrega.barra.nombre)}`);
       setRevisando(false);
       setRenglones([]);
       setDirecto(false);
-      alRegistrar(nueva);
+      if (recuperada) {
+        const actual = await entregas.pantalla(entrega.evento.id, entrega.barra.id).catch(() => null);
+        if (actual) alRegistrar(actual);
+      } else alRegistrar(nueva);
     }
+  }
+
+  if ((!habilitado || operacionStock.pendiente) && !revisando) {
+    return <>
+      {aviso && <Alert tone="success">{aviso}</Alert>}
+      {avisoCompromisos && <Alert tone="warning">{avisoCompromisos}</Alert>}
+      {error && <Alert tone="danger">{error.message}</Alert>}
+      {operacionStock.pendiente && <Button loading={guardando} onClick={() => void registrar()}>Recuperar retiro</Button>}
+    </>;
   }
 
   return (
     <section className="barra__retiro" aria-label="Nuevo retiro">
       <h2 className="h4">{primero ? 'Entrega a la barra' : 'Retiro adicional'}</h2>
       {aviso && <Alert tone="success">{aviso}</Alert>}
+      {avisoCompromisos && <Alert tone="warning">{avisoCompromisos}</Alert>}
       {entrega.depositoMadre && (
         <Switch
           label={`Retirar del depósito madre (${entrega.depositoMadre.nombre})`}
@@ -399,7 +419,7 @@ function NuevoRetiro({ entrega, alRegistrar }: { entrega: Entrega; alRegistrar: 
             <>
               <Button variant="outline" onClick={() => setRevisando(false)}>Volver a editar</Button>
               <Button icon="check" loading={guardando} onClick={() => void registrar()}>
-                {primero ? 'Entregar a barra' : 'Registrar retiro adicional'}
+                {operacionStock.pendiente ? 'Recuperar retiro' : primero ? 'Entregar a barra' : 'Registrar retiro adicional'}
               </Button>
             </>
           }

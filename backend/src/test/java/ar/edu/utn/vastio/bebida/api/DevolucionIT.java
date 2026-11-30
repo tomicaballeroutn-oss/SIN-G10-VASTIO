@@ -152,7 +152,7 @@ class DevolucionIT {
         // Mismo día, otro evento en la misma barra, sin esperar a ningún cierre.
         long almuerzo = escenario.evento("avril", JORNADA.plusDays(1), "mediodia", "EN_CURSO", personas.de(RolCodigo.VENDEDORA),
                 personas.de(RolCodigo.PLANNER), "Almuerzo del día siguiente");
-        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", almuerzo, BARRA_AVRIL)
+        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", almuerzo, BARRA_AVRIL).header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                         .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":6}]}".formatted(ron)))
                 .andExpect(status().isCreated());
@@ -250,7 +250,7 @@ class DevolucionIT {
         devolver(RolCodigo.BARRA, "{\"renglones\":[]}")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.codigo").value("DEVOLUCION_REGISTRADA"));
-        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL)
+        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL).header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                         .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.BARRA)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"renglones\":[{\"bebidaId\":%d,\"cantidad\":6}]}".formatted(ron)))
                 .andExpect(status().isConflict())
@@ -280,7 +280,13 @@ class DevolucionIT {
     void loQueQuedaEnLaTransicionVuelveAlDepositoMadre() throws Exception {
         int transicion = crearTransicion("Transición Avril");
         jdbc.update("UPDATE ubicacion SET ubicacion_abastecimiento_id = ? WHERE ubicacion_id = ?", transicion, BARRA_AVRIL);
-        saldo(transicion, ron, 24);
+        saldo(DEPOSITO, ron, 24);
+        mvc.perform(post("/api/v1/eventos/{id}/preparaciones", evento)
+                        .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COMPRAS))
+                        .header("Idempotency-Key", "preparacion-para-devolver").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"barraId\":%d,\"destinoId\":%d,\"renglones\":[{\"bebidaId\":%d,\"cantidad\":24}]}"
+                                .formatted(BARRA_AVRIL, transicion, ron)))
+                .andExpect(status().isCreated());
         retirar(ron, 12); // sale de la transición: quedan 12 ahí
 
         pedir(get("/api/v1/eventos/{id}/entregas/{barra}", evento, BARRA_AVRIL), RolCodigo.BARRA)
@@ -337,7 +343,7 @@ class DevolucionIT {
             lista.append(lista.isEmpty() ? "" : ",")
                     .append("{\"bebidaId\":%d,\"cantidad\":%d}".formatted(bebidaYCantidad[i], bebidaYCantidad[i + 1]));
         }
-        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL)
+        mvc.perform(post("/api/v1/eventos/{id}/entregas/{barra}/retiros", evento, BARRA_AVRIL).header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                         .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.BARRA)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"renglones\":[%s]}".formatted(lista)))
                 .andExpect(status().isCreated());

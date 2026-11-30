@@ -48,6 +48,7 @@ function backend(pantalla: Entrega = SIN_RETIROS, jornada: EventoDeLaJornada[] =
   return ({ metodo, ruta, cuerpo }: Pedido) => {
     if (metodo === 'GET' && ruta === '/entregas/jornada') return json(200, jornada);
     if (metodo === 'GET' && ruta === '/eventos/10/entregas/2') return json(200, pantalla);
+    if (ruta === '/eventos/10/entregas/2/retiros/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
     if (metodo === 'POST' && ruta === '/eventos/10/entregas/2/retiros') {
       const datos = cuerpo as { renglones: { bebidaId: number; cantidad: number }[] };
       if (datos.renglones.some((r) => r.bebidaId === 3)) {
@@ -64,6 +65,7 @@ function backend(pantalla: Entrega = SIN_RETIROS, jornada: EventoDeLaJornada[] =
 }
 
 beforeEach(() => {
+  localStorage.clear();
   _reiniciarCliente();
   camara.leer = sinCamara;
 });

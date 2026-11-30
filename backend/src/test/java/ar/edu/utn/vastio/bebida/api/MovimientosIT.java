@@ -68,7 +68,7 @@ class MovimientosIT {
                                 .formatted(HOY, ron, gin)))
                 .andExpect(status().isCreated());
         entityManager.flush();
-        mvc.perform(post("/api/v1/ajustes/recuento").header(HttpHeaders.AUTHORIZATION, personas.bearer(nadir))
+        mvc.perform(post("/api/v1/ajustes/recuento").header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header(HttpHeaders.AUTHORIZATION, personas.bearer(nadir))
                         .contentType(MediaType.APPLICATION_JSON).content("""
                                 {"ubicacionId":%d,"bebidaId":%d,"cantidadContada":22,"motivoId":12}""".formatted(DEPOSITO, ron)))
                 .andExpect(status().isOk());

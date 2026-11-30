@@ -108,6 +108,17 @@ class OrdenPreparacionIT {
     }
 
     @Test
+    void conservaLaPrecisionHistoricaHastaElRedondeoAlBulto() throws Exception {
+        jdbc.update("UPDATE parametro SET valor = '0' WHERE clave = 'MARGEN_ORDEN_PORCENTAJE'");
+        for (int mes = 1; mes <= 3; mes++) {
+            consumo(evento(HOY.minusMonths(mes), "CERRADO", mes == 1 ? 669 : 670), fernet, 67);
+        }
+        generar(compras, evento(HOY.plusDays(20), "CONFIRMADO", 60))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.orden.renglones[0].sugerida").value(12));
+    }
+
+    @Test
     void conPocosEventosDelTipoUsaLasProporcionesCargadas() throws Exception {
         consumo(evento(HOY.minusMonths(1), "CERRADO", 100), fernet, 50);
         long evento = evento(HOY.plusDays(20), "CONFIRMADO", 200);
@@ -206,18 +217,59 @@ class OrdenPreparacionIT {
     }
 
     @Test
-    void lasOrdenesDeOtrosEventosProximosCuentanComoComprometido() throws Exception {
+    void soloLasOrdenesVigentesDelHorizonteComprometenYPuedenConfirmarseConFaltantes() throws Exception {
         for (int i = 1; i <= 3; i++) {
             consumo(evento(HOY.minusMonths(i), "CERRADO", 100), fernet, 10);
         }
-        long cercano = evento(HOY.plusDays(5), "CONFIRMADO", 150);
-        long lejano = evento(HOY.plusDays(40), "CONFIRMADO", 150);
-        long evento = evento(HOY.plusDays(12), "CONFIRMADO", 150);
-        generar(compras, cercano).andExpect(status().isCreated());
-        generar(compras, lejano).andExpect(status().isCreated());
+        long primero = evento(HOY, "CONFIRMADO", 150);
+        long segundo = evento(HOY.plusDays(15), "CONFIRMADO", 150);
+        long tercero = evento(HOY.plusDays(12), "CONFIRMADO", 150);
+        jdbc.update("INSERT INTO stock_ubicacion(ubicacion_id,bebida_id,cantidad,fecha_actualizacion) VALUES (1,?,20,now())", fernet);
 
-        generar(compras, evento)
-                .andExpect(jsonPath("$.orden.renglones[0].comprometido").value(18));
+        generar(compras, evento(HOY.minusDays(1), "CONFIRMADO", 150)).andExpect(status().isCreated());
+        generar(compras, evento(HOY.plusDays(16), "CONFIRMADO", 150)).andExpect(status().isCreated());
+        int v1 = version(generar(compras, primero).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(0)));
+        int v2 = version(generar(compras, segundo).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(18)));
+
+        cambiarEstadoOrden(primero, "confirmacion", v1)
+                .andExpect(jsonPath("$.orden.renglones[0].faltante").value(16));
+
+        int confirmado = version(cambiarEstadoOrden(segundo, "confirmacion", v2)
+                .andExpect(jsonPath("$.orden.estado").value("CONFIRMADA"))
+                .andExpect(jsonPath("$.orden.renglones[0].aRetirar").value(18))
+                .andExpect(jsonPath("$.orden.renglones[0].fisico").value(20))
+                .andExpect(jsonPath("$.orden.renglones[0].comprometido").value(18))
+                .andExpect(jsonPath("$.orden.renglones[0].disponible").value(2))
+                .andExpect(jsonPath("$.orden.renglones[0].faltante").value(16)));
+        int v3 = version(generar(compras, tercero).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(36)));
+
+        int reabierto = version(cambiarEstadoOrden(segundo, "reapertura", confirmado));
+        consultar(compras, tercero).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(36));
+        int ajustado = version(mvc.perform(put("/api/v1/eventos/{id}/orden-preparacion/renglones", segundo)
+                        .header(HttpHeaders.AUTHORIZATION, personas.bearer(compras))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"version":%d,"renglones":[{"bebidaId":%d,"cantidad":5}]}""".formatted(reabierto, fernet)))
+                .andExpect(status().isOk()));
+        consultar(compras, tercero).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(23));
+        cambiarEstadoOrden(segundo, "confirmacion", ajustado);
+        cambiarEstadoOrden(tercero, "confirmacion", v3)
+                .andExpect(jsonPath("$.orden.renglones[0].comprometido").value(23))
+                .andExpect(jsonPath("$.orden.renglones[0].faltante").value(18));
+        mvc.perform(post("/api/v1/eventos/{id}/cancelacion", primero)
+                        .header(HttpHeaders.AUTHORIZATION, personas.bearer(RolCodigo.COORDINACION))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"motivoId":1,"detalle":"Se suspendió"}"""))
+                .andExpect(status().isOk());
+        consultar(compras, tercero).andExpect(jsonPath("$.orden.renglones[0].comprometido").value(5));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id = ?", Integer.class, fernet)).isZero();
+    }
+
+    private ResultActions cambiarEstadoOrden(long id, String accion, int version) throws Exception {
+        return mvc.perform(post("/api/v1/eventos/{id}/orden-preparacion/{accion}", id, accion)
+                        .header(HttpHeaders.AUTHORIZATION, personas.bearer(compras))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"version":%d}""".formatted(version)))
+                .andExpect(status().isOk());
     }
 
     @Test

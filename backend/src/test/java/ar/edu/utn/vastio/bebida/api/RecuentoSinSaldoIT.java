@@ -117,7 +117,7 @@ class RecuentoSinSaldoIT {
     }
 
     private ResultActions recuento(short ubicacion, int contado, RolCodigo rol) throws Exception {
-        return mvc.perform(post("/api/v1/ajustes/recuento").header(HttpHeaders.AUTHORIZATION, personas.bearer(rol))
+        return mvc.perform(post("/api/v1/ajustes/recuento").header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header(HttpHeaders.AUTHORIZATION, personas.bearer(rol))
                 .contentType(MediaType.APPLICATION_JSON).content("""
                         {"ubicacionId":%d,"bebidaId":%d,"cantidadContada":%d,"motivoId":12}""".formatted(ubicacion, bebida, contado)));
     }

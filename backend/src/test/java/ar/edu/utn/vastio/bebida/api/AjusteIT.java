@@ -79,6 +79,31 @@ class AjusteIT {
         rotura(personas.de(rol), 1, 11, null).andExpect(status().isForbidden());
     }
 
+    @Test
+    void cancelarCierraLaClaveSinDescontarYDevuelveElComprobanteSiYaSeConfirmo() throws Exception {
+        saldo(10);
+        var cuerpo = """
+                {"ubicacionId":4,"bebidaId":%d,"motivoId":11,"cantidad":1}
+                """.formatted(ron);
+        var autorizacion = personas.bearer(compras());
+        var ruta = "/api/v1/ajustes/rotura";
+        for (String destino : List.of(ruta + "/resolucion", ruta, ruta + "/resolucion")) {
+            mvc.perform(post(destino).header(HttpHeaders.AUTHORIZATION, autorizacion)
+                            .header("Idempotency-Key", "rotura-cancelada")
+                            .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        }
+        assertThat(saldoActual()).isEqualByComparingTo("10");
+
+        String anterior = mvc.perform(post(ruta).header(HttpHeaders.AUTHORIZATION, autorizacion)
+                        .header("Idempotency-Key", "rotura-confirmada").contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        mvc.perform(post(ruta + "/resolucion").header(HttpHeaders.AUTHORIZATION, autorizacion)
+                        .header("Idempotency-Key", "rotura-confirmada").contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().json(anterior));
+        assertThat(saldoActual()).isEqualByComparingTo("9");
+    }
+
     // ---------- recuento ----------
 
     @Test
@@ -133,31 +158,14 @@ class AjusteIT {
     // ---------- rotura ----------
 
     @Test
-    void unaRoturaQueDejaSaldoNegativoSeAceptaYAvisaACompras() throws Exception {
-        Usuario quienRegistra = compras();
-        Usuario otraCompras = personas.usuario("otra.compras", "Otra persona de Compras", RolCodigo.COMPRAS);
-        Usuario administracion = personas.de(RolCodigo.ADMINISTRACION);
+    void unaRoturaSuperiorAlSaldoSeRechazaSinCambios() throws Exception {
         saldo(2);
-
-        rotura(quienRegistra, 5, 11, null)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tipo").value("MERMA"))
-                .andExpect(jsonPath("$.saldo").value(-3.0))
-                .andExpect(jsonPath("$.avisoSaldoNegativo").value(true));
-
-        entityManager.flush(); // los destinatarios se insertan al bajar a la base
-        Long aviso = jdbc.queryForObject("""
-                SELECT notificacion_id FROM notificacion WHERE tipo = 'ALERTA_STOCK' AND mensaje = ?""", Long.class,
-                "Saldo negativo de Ron de prueba 750 ml en Barra Santa Bárbara: falta registrar un movimiento.");
-        List<Long> destinatarios = jdbc.queryForList("SELECT usuario_id FROM notificacion_destinatario WHERE notificacion_id = ?",
-                Long.class, aviso);
-        assertThat(destinatarios).contains(otraCompras.getId(), administracion.getId()).doesNotContain(quienRegistra.getId());
-        Map<String, Object> merma = jdbc.queryForMap("""
-                SELECT ubicacion_origen_id, ubicacion_destino_id, motivo.nombre, motivo.ambito, motivo.activo
-                FROM movimiento_stock JOIN motivo USING (motivo_id) WHERE bebida_id = ? AND tipo = 'MERMA'""", ron);
-        assertThat(((Number) merma.get("ubicacion_origen_id")).intValue()).isEqualTo(4);
-        assertThat(merma.get("ubicacion_destino_id")).isNull();
-        assertThat(merma).containsEntry("nombre", "Rotura").containsEntry("ambito", "AJUSTE").containsEntry("activo", true);
+        rotura(compras(), 5, 11, null).andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.codigo").value("STOCK_INSUFICIENTE"));
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id = 4 AND bebida_id = ?",
+                BigDecimal.class, ron)).isEqualByComparingTo("2");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id = ? AND tipo = 'MERMA'",
+                Integer.class, ron)).isZero();
     }
 
     @Test
@@ -205,6 +213,7 @@ class AjusteIT {
 
     @Test
     void unaRoturaAceptaElMotivoValidoSinDependerDelIdInicial() throws Exception {
+        saldo(1);
         jdbc.update("UPDATE motivo SET nombre = 'Rotura anterior' WHERE motivo_id = 11");
         Short motivo = jdbc.queryForObject("INSERT INTO motivo (ambito, nombre) VALUES ('AJUSTE', 'Rotura') RETURNING motivo_id", Short.class);
         rotura(compras(), 1, motivo, "Se rompió una botella")
@@ -274,7 +283,7 @@ class AjusteIT {
     }
 
     private ResultActions enviar(Usuario quien, String ruta, String cuerpo) throws Exception {
-        return mvc.perform(post(ruta).header(HttpHeaders.AUTHORIZATION, personas.bearer(quien))
+        return mvc.perform(post(ruta).header("Idempotency-Key", java.util.UUID.randomUUID().toString()).header(HttpHeaders.AUTHORIZATION, personas.bearer(quien))
                 .contentType(MediaType.APPLICATION_JSON).content(cuerpo));
     }
 }

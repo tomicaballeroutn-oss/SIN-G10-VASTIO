@@ -38,6 +38,7 @@ import ar.edu.utn.vastio.usuarios.dominio.Usuario;
 class SalidaBarraConcurrenciaIT {
 
     private static final LocalDate FECHA = LocalDate.of(2032, 1, 7);
+    private static final short DEPOSITO = 1;
     private static final short BARRA_AVRIL = 2;
 
     @Autowired
@@ -67,6 +68,9 @@ class SalidaBarraConcurrenciaIT {
                 List.of())).getId();
         evento = escenario.evento("avril", FECHA, "noche", "EN_CURSO", personas.de(RolCodigo.VENDEDORA),
                 personas.de(RolCodigo.PLANNER), "Evento de concurrencia");
+        jdbc.update("""
+                INSERT INTO stock_ubicacion (ubicacion_id, bebida_id, cantidad, fecha_actualizacion)
+                VALUES (?, ?, 12, now())""", DEPOSITO, bebida);
     }
 
     @RepeatedTest(3)
@@ -93,6 +97,8 @@ class SalidaBarraConcurrenciaIT {
                 .containsExactly("SALIDA_BARRA", "RETIRO_ADICIONAL");
         assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id = ? AND bebida_id = ?",
                 BigDecimal.class, BARRA_AVRIL, bebida)).isEqualByComparingTo("12");
+        assertThat(jdbc.queryForObject("SELECT cantidad FROM stock_ubicacion WHERE ubicacion_id = ? AND bebida_id = ?",
+                BigDecimal.class, DEPOSITO, bebida)).isEqualByComparingTo("0");
     }
 
     /** Lo confirmado queda en la base compartida con los otros tests: se borra salteando los triggers de solo inserción. */

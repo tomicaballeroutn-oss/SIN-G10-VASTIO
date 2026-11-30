@@ -41,3 +41,21 @@
 .app__contenido:has(.servicios__acciones, .datos-evento__acciones) .boton-subir { bottom: calc(184px + env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 960px) { .boton-subir { right: var(--space-6); bottom: var(--space-6); } }
 @media print { .boton-subir { display: none; } }
+.app__pendientes {
+  max-width: 54rem;
+  margin: 0 auto;
+  padding: 0 var(--space-4, 1rem) 1rem;
+}
+
+.app__pendientes summary {
+  cursor: pointer;
+}
+
+.app__pendientes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-block: .5rem;
+}

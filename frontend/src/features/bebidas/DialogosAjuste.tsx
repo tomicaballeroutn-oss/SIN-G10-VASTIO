@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { MOTIVO_RECUENTO, ajustes, type ResultadoAjuste } from '../../api/ajustes';
+import { MOTIVO_RECUENTO, ajustes } from '../../api/ajustes';
 import type { Motivo } from '../../api/catalogos';
 import type { RenglonStock } from '../../api/stock';
 import { useEnvio } from '../../api/useDatos';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import { Alert, Button, CantidadEnCajas, Dialog, Input, Select, cantidadLegible } from '../../ds';
 
 interface Props {
@@ -61,13 +62,14 @@ export function DialogoRecuento({ ubicacion, renglon, motivos, alCerrar, alRegis
   const [motivoId, setMotivoId] = useState(inicial(motivos, MOTIVO_RECUENTO));
   const [detalle, setDetalle] = useState('');
   const { guardando, error, enviar } = useEnvio();
+  const operacionStock = useOperacionStock('recuento', [ubicacion.id, renglon.bebida.id].join('/'), ajustes.recuento);
   const diferencia = contado - renglon.cantidad;
   const nombre = `${renglon.bebida.nombre} ${renglon.bebida.presentacion}`;
 
   async function registrar() {
-    const r: ResultadoAjuste | undefined = await enviar(() =>
-      ajustes.recuento({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidadContada: contado, motivoId: Number(motivoId), detalle }),
-    );
+    const operacion = await enviar(() => operacionStock.pendiente ? operacionStock.recuperar() :
+      operacionStock.iniciar({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidadContada: contado, motivoId: Number(motivoId), detalle }));
+    const r = operacion?.respuesta;
     if (!r) return;
     alRegistrar(r.registrado
       ? `Recuento de ${nombre} registrado: ajuste de ${conSigno(r.diferencia, renglon)} en ${ubicacion.nombre}.`
@@ -82,7 +84,7 @@ export function DialogoRecuento({ ubicacion, renglon, motivos, alCerrar, alRegis
       actions={
         <>
           <Button variant="outline" onClick={alCerrar}>Cancelar</Button>
-          <Button icon="check" loading={guardando} onClick={() => void registrar()}>Registrar recuento</Button>
+          <Button icon="check" loading={guardando} onClick={() => void registrar()}>{operacionStock.pendiente ? 'Recuperar recuento' : 'Registrar recuento'}</Button>
         </>
       }
     >
@@ -91,37 +93,38 @@ export function DialogoRecuento({ ubicacion, renglon, motivos, alCerrar, alRegis
         <p>
           {nombre} en {ubicacion.nombre}. Saldo teórico: <strong>{cantidadLegible(renglon.cantidad, renglon.bebida.unidadesPorBulto, renglon.bebida.unidad)}</strong>.
         </p>
+        {operacionStock.pendiente ? <Alert tone="warning">Recuperá el recuento pendiente con los datos originales.</Alert> : <>
         <CantidadEnCajas label="Cantidad contada" value={contado} onChange={setContado} porBulto={renglon.bebida.unidadesPorBulto} unidad={renglon.bebida.unidad} />
         <p className="body-sm" role="status">
           {diferencia === 0 ? 'Coincide con el saldo: no hay nada para registrar.' : `Se registra un ajuste de ${conSigno(diferencia, renglon)}.`}
         </p>
         <CamposMotivo motivos={motivos} motivoId={motivoId} setMotivoId={setMotivoId} detalle={detalle} setDetalle={setDetalle} error={error?.errorDe('detalle')} />
+        </>}
       </div>
     </Dialog>
   );
 }
 
-/** Declarar rotura (UI-38): sale de la ubicación. Simple y sin castigo; si el saldo queda negativo, se avisa. */
+/** Declarar rotura (UI-38): sale de la ubicación. La cantidad debe estar disponible en la ubicación. */
 export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistrar }: Props) {
   const [cantidad, setCantidad] = useState(0);
   const motivo = motivos.find((m) => m.activo && m.ambito === 'AJUSTE' && m.nombre.trim().toLowerCase() === 'rotura');
   const [detalle, setDetalle] = useState('');
   const [falta, setFalta] = useState<string | undefined>();
   const { guardando, error, enviar } = useEnvio();
+  const operacionStock = useOperacionStock('rotura', [ubicacion.id, renglon.bebida.id].join('/'), ajustes.rotura);
   const nombre = `${renglon.bebida.nombre} ${renglon.bebida.presentacion}`;
 
   async function declarar() {
-    if (!motivo) return;
-    if (cantidad <= 0) {
+    if (!operacionStock.pendiente && cantidad <= 0) {
       setFalta('Cargá cuántas botellas se rompieron.');
       return;
     }
-    const r = await enviar(() =>
-      ajustes.rotura({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidad, motivoId: motivo.id, detalle }),
-    );
+    const r = operacionStock.pendiente ? await enviar(operacionStock.recuperar) : motivo &&
+      await enviar(() => operacionStock.iniciar({ ubicacionId: ubicacion.id, bebidaId: renglon.bebida.id, cantidad, motivoId: motivo.id, detalle }));
     if (!r) return;
-    const texto = `Rotura de ${nombre} registrada en ${ubicacion.nombre}: ${cantidadLegible(cantidad, renglon.bebida.unidadesPorBulto, renglon.bebida.unidad)}.`;
-    alRegistrar(r.avisoSaldoNegativo ? `${texto} El saldo quedó negativo: avisamos a Compras y Administración para que se registre lo que falta.` : texto);
+    const texto = `Rotura de ${nombre} registrada en ${ubicacion.nombre}: ${cantidadLegible(r.pedido.cantidad, renglon.bebida.unidadesPorBulto, renglon.bebida.unidad)}.`;
+    alRegistrar(texto);
   }
 
   return (
@@ -132,7 +135,7 @@ export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistr
       actions={
         <>
           <Button variant="outline" onClick={alCerrar}>Cancelar</Button>
-          <Button icon="check" loading={guardando} disabled={!motivo} onClick={() => void declarar()}>Declarar rotura</Button>
+          <Button icon="check" loading={guardando} disabled={!motivo && !operacionStock.pendiente} onClick={() => void declarar()}>{operacionStock.pendiente ? 'Recuperar rotura' : 'Declarar rotura'}</Button>
         </>
       }
     >
@@ -141,6 +144,7 @@ export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistr
         <p>
           {nombre} en {ubicacion.nombre}. Declarar lo que se rompió sirve para que el saldo refleje lo que hay.
         </p>
+        {operacionStock.pendiente ? <Alert tone="warning">Recuperá la rotura pendiente con los datos originales.</Alert> : <>
         <CantidadEnCajas
           label="Cantidad rota"
           value={cantidad}
@@ -155,6 +159,7 @@ export function DialogoRotura({ ubicacion, renglon, motivos, alCerrar, alRegistr
         <Input label="Motivo" value="Rotura" readOnly />
         {!motivo && <Alert tone="danger">No está disponible el motivo «Rotura» del ámbito Ajuste. Revisá el catálogo de motivos.</Alert>}
         <Input label="Detalle" optional multiline rows={2} value={detalle} onChange={(e) => setDetalle(e.target.value)} error={error?.errorDe('detalle')} />
+        </>}
       </div>
     </Dialog>
   );

@@ -163,7 +163,11 @@ describe('Recuento desde el catálogo sin saldo previo', () => {
 
   it('conserva el recuento cargado al recibir un error de negocio', async () => {
     const e = escenario();
-    backendFalso(sesionDe(['COMPRAS']), (p) => p.metodo === 'POST' ? problema(422, 'MOTIVO_INVALIDO', 'Elegí un motivo de ajuste de la lista.') : e.atender(p));
+    backendFalso(sesionDe(['COMPRAS']), (p) => {
+      if (p.ruta === '/ajustes/recuento/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
+      if (p.metodo === 'POST') return problema(422, 'MOTIVO_INVALIDO', 'Elegí un motivo de ajuste de la lista.');
+      return e.atender(p);
+    });
     const persona = userEvent.setup();
     montar('/existencias');
     const dialogo = await elegir(persona);

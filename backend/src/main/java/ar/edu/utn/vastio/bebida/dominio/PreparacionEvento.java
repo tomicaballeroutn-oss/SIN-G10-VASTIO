@@ -20,10 +20,13 @@ public class PreparacionEvento {
     @Column(nullable = false, length = 100) private String clave;
     @Column(nullable = false, length = 64) private String huella;
 
+    @Column(name = "aviso_compromisos", columnDefinition = "text")
+    private String avisoCompromisos;
+
     protected PreparacionEvento() { }
 
     public PreparacionEvento(long eventoId, Ubicacion barra, Ubicacion origen, Ubicacion destino, long usuarioId,
-            OffsetDateTime fechaHora, String clave, String huella) {
+            OffsetDateTime fechaHora, String clave, String huella, String avisoCompromisos) {
         this.eventoId = eventoId;
         this.barra = barra;
         this.origen = origen;
@@ -32,6 +35,7 @@ public class PreparacionEvento {
         this.fechaHora = fechaHora;
         this.clave = clave;
         this.huella = huella;
+        this.avisoCompromisos = avisoCompromisos;
     }
     public Long getId() { return id; }
     public long getEventoId() { return eventoId; }
@@ -41,4 +45,5 @@ public class PreparacionEvento {
     public long getUsuarioId() { return usuarioId; }
     public OffsetDateTime getFechaHora() { return fechaHora; }
     public String getHuella() { return huella; }
+    public String getAvisoCompromisos() { return avisoCompromisos; }
 }

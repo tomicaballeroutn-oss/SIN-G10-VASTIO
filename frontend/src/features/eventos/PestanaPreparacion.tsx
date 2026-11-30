@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { bebidas, type Bebida } from '../../api/bebidas';
-import { preparaciones, ROLES_PREPARACION, type PantallaPreparacion, type Preparacion, type SolicitudPreparacion } from '../../api/preparaciones';
+import { preparaciones, ROLES_PREPARACION, type PantallaPreparacion, type SolicitudPreparacion } from '../../api/preparaciones';
 import { useDatos, useEnvio } from '../../api/useDatos';
-import { ProblemaApi } from '../../api/problema';
+import { useOperacionStock } from '../../api/useOperacionStock';
 import { ESTADO_ORDEN } from '../../api/ordenes';
 import { Actor, Alert, Button, CantidadEnCajas, Card, Combobox, Dialog, EmptyState, ESTADO_POR_CODIGO, ESTADOS, IconButton, Input, LectorCodigo, Select, Table, cantidadLegible } from '../../ds';
 import { Cargando } from '../comun/Cargando';
@@ -10,26 +10,6 @@ import { fechaHora } from '../comun/formato';
 import { useSesion } from '../sesion/contexto';
 import '../bebidas/ingreso-bebida.css';
 import './preparacion.css';
-
-function claveDePreparacion() {
-  try {
-    const bytes = new Uint8Array(16);
-    globalThis.crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  } catch {
-    throw new ProblemaApi(0, 'CLAVE_NO_DISPONIBLE', 'No pudimos preparar la confirmación',
-      'No pudimos preparar una confirmación segura. No se envió la preparación. Volvé a intentarlo desde un navegador actualizado.');
-  }
-}
-
-function rechazoDefinitivo(error: unknown) {
-  // Estos rechazos se producen después de buscar la clave y comprobar que no existe un registro previo.
-  // Un 401/403, un conflicto de clave o un error desconocido no permiten descartar un commit anterior.
-  return error instanceof ProblemaApi && (
-    error.status === 409 && ['ESTADO_NO_PERMITE', 'CIRCUITO_CAMBIADO'].includes(error.codigo)
-    || error.status === 422 && ['BARRA_INVALIDA', 'DESTINO_INVALIDO', 'SIN_DEPOSITO_MADRE',
-      'NO_REQUIERE_PREPARACION', 'BEBIDA_INEXISTENTE', 'BEBIDA_DADA_DE_BAJA'].includes(error.codigo));
-}
 
 export function PestanaPreparacion({ eventoId }: { eventoId: number }) {
   const { usuario } = useSesion();
@@ -44,11 +24,12 @@ function ContenidoPreparacion({ eventoId }: { eventoId: number }) {
   }, [eventoId]);
   const datos = useDatos(cargar);
   return <Cargando datos={datos}>{({ pantalla, catalogo }) => <Formulario pantalla={pantalla} catalogo={catalogo}
-    alRegistrar={(p) => datos.fijar((previos) => ({ pantalla: { ...pantalla, historial: [p, ...pantalla.historial.filter((x) => x.id !== p.id)] }, catalogo: previos?.catalogo ?? catalogo }))} />}</Cargando>;
+    alRegistrar={datos.recargar} />}</Cargando>;
 }
 
-function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPreparacion; catalogo: Bebida[]; alRegistrar: (p: Preparacion) => void }) {
+function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPreparacion; catalogo: Bebida[]; alRegistrar: () => void }) {
   const [barraId, setBarraId] = useState(String(pantalla.circuitos[0]?.barra.id ?? ''));
+  const [avisoCompromisos, setAvisoCompromisos] = useState<string | null>(null);
   const [renglones, setRenglones] = useState<{ bebida: Bebida; cantidad: number }[]>([]);
   const [buscar, setBuscar] = useState('');
   const [lector, setLector] = useState(false);
@@ -56,9 +37,9 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
   const [revisando, setRevisando] = useState(false);
   const [aviso, setAviso] = useState('');
   const [validacion, setValidacion] = useState('');
-  const [pendiente, setPendiente] = useState<{ clave: string; cuerpo: SolicitudPreparacion } | null>(null);
-  const [incierta, setIncierta] = useState(false);
-  const enviando = useRef(false);
+  const operacionStock = useOperacionStock("preparacion", String(pantalla.evento.id),
+    (pedido: SolicitudPreparacion, clave, usuarioId, resolver) => preparaciones.registrar(pantalla.evento.id, clave, pedido, usuarioId, resolver));
+  const incierta = operacionStock.pendiente;
   const { guardando, error, enviar, limpiarError } = useEnvio();
   const circuito = pantalla.circuitos.find((c) => String(c.barra.id) === barraId);
   const estadoValido = ['CONFIRMADO', 'EN_CURSO'].includes(pantalla.evento.estado);
@@ -90,41 +71,31 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
     setRevisando(true);
   }
   async function registrar() {
-    if (enviando.current || !circuito) return;
-    enviando.current = true;
-    try {
-      const p = await enviar(async () => {
-        // Generar antes de enviar, dentro del manejo de errores: si falla, todavía no hay resultado incierto.
-        const operacion = pendiente ?? { clave: claveDePreparacion(), cuerpo: { barraId: circuito.barra.id, destinoId: circuito.abastecimiento.id,
-          renglones: renglones.map((r) => ({ bebidaId: r.bebida.id, cantidad: r.cantidad })) } };
-        setPendiente(operacion);
-        try { return await preparaciones.registrar(pantalla.evento.id, operacion.clave, operacion.cuerpo); }
-        catch (e) {
-          setIncierta(!rechazoDefinitivo(e));
-          throw e;
-        }
-      });
-      if (p) {
-        alRegistrar(p);
-        setPendiente(null);
-        setIncierta(false);
-        setRevisando(false);
-        setRenglones([]);
-        setAviso(`Preparación registrada en ${p.destino.nombre}.`);
-      }
-    } finally {
-      enviando.current = false;
-    }
+    const resultado = incierta ? await enviar(operacionStock.recuperar) : circuito &&
+      await enviar(() => operacionStock.iniciar({ barraId: circuito.barra.id, destinoId: circuito.abastecimiento.id,
+        renglones: renglones.map((r) => ({ bebidaId: r.bebida.id, cantidad: r.cantidad })) }));
+    if (!resultado) return;
+    const p = resultado.respuesta;
+    alRegistrar();
+    setAvisoCompromisos(p.avisoCompromisos ?? null);
+    setRevisando(false);
+    setRenglones([]);
+    setAviso("Preparación registrada en " + p.destino.nombre + ".");
   }
   function volver() {
     if (bloqueado) return;
     setRevisando(false);
-    setPendiente(null);
     limpiarError();
   }
 
   return <div className="preparacion">
     {aviso && <Alert tone="success" centrar>{aviso}</Alert>}
+    {avisoCompromisos && <Alert tone="warning">{avisoCompromisos}</Alert>}
+    {incierta && !revisando && <>
+      {error && <Alert tone="danger">{error.message}</Alert>}
+      <Alert tone="warning">Recuperá la preparación pendiente con los datos originales.</Alert>
+      <Button loading={guardando} onClick={() => void registrar()}>Recuperar preparación</Button>
+    </>}
     {!estadoValido && <Alert tone="info">El evento está {nombreEstado(pantalla.evento.estado)}. Solo podés preparar bebida con el evento confirmado o en curso.</Alert>}
     {!pantalla.madre && <Alert tone="warning">No hay un depósito madre activo. Configuralo en Ubicaciones de stock.</Alert>}
     {pantalla.orden && pantalla.orden.renglones.length > 0 && <Card title="Según la orden de preparación"
@@ -139,7 +110,7 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
     {pantalla.circuitos.length > 0 && <Card title="Circuito de preparación">
       <div className="ingreso-bebida__cabecera">
         <Select label="Barra" size="lg" value={barraId} disabled={bloqueado} options={pantalla.circuitos.map((c) => ({ value: String(c.barra.id), label: c.barra.nombre }))}
-          onChange={(e) => { setBarraId(e.target.value); setPendiente(null); }} />
+          onChange={(e) => setBarraId(e.target.value)} />
         <Input label="Sale de" size="lg" value={pantalla.madre?.nombre ?? 'Sin depósito madre'} readOnly />
         <Input label="Destino" size="lg" value={circuito?.abastecimiento.nombre ?? ''} readOnly />
       </div>
@@ -157,6 +128,7 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
       <ul className="ingreso-bebida__renglones">{renglones.map((r) => <li key={r.bebida.id}>
         <Card title={r.bebida.nombre} subtitle={r.bebida.presentacion} actions={<IconButton label={`Sacar ${r.bebida.nombre}`} icon="x" variant="text" disabled={bloqueado}
           onClick={() => setRenglones((previos) => previos.filter((x) => x.bebida.id !== r.bebida.id))} />}>
+          <SaldoPreparacion stock={pantalla.stock?.[r.bebida.id]} cantidad={r.cantidad} />
           <CantidadEnCajas label={`Cantidad de ${r.bebida.nombre}`} value={r.cantidad} porBulto={r.bebida.unidadesPorBulto} unidad={r.bebida.unidad.nombre} disabled={bloqueado}
             onChange={(cantidad) => setRenglones((previos) => previos.map((x) => x.bebida.id === r.bebida.id ? { ...x, cantidad } : x))} />
         </Card>
@@ -181,12 +153,30 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
     </>}>
       {error && <Alert tone="danger">{error.message}</Alert>}
       {incierta && <Alert tone="warning">No sabemos si la operación se confirmó. Recuperala con esta misma carga antes de registrar otra.</Alert>}
+      {!error && renglones.some((r) => r.cantidad > (pantalla.stock?.[r.bebida.id]?.fisico ?? 0)) &&
+        <Alert tone="warning">El stock informado no alcanza. El sistema verificará el saldo del depósito al registrar.</Alert>}
+      {!error && renglones.some((r) => {
+        const stock = pantalla.stock?.[r.bebida.id];
+        return stock && r.cantidad <= stock.fisico && r.cantidad > stock.disponible;
+      }) && <Alert tone="warning">Esta preparación puede usar stock comprometido por otros eventos.</Alert>}
       <p>Pasan las siguientes cantidades de {pantalla.madre?.nombre} a {circuito?.abastecimiento.nombre} para {pantalla.evento.nombre}:</p>
       <ul className="ingreso-bebida__lista">{renglones.map((r) => <li key={r.bebida.id}><span>{r.bebida.nombre} {r.bebida.presentacion}</span><span>
         {cantidadLegible(r.cantidad, r.bebida.unidadesPorBulto, r.bebida.unidad.nombre)}</span></li>)}</ul>
       <p>Este traspaso no cuenta como consumo y no se edita después de registrar.</p>
     </Dialog>}
   </div>;
+}
+
+function SaldoPreparacion({ stock, cantidad }: {
+  stock?: PantallaPreparacion['stock'][number];
+  cantidad: number;
+}) {
+  const { fisico, comprometido, disponible } = stock ?? { fisico: 0, comprometido: 0, disponible: 0 };
+  return <>
+    <p className="body-sm">En botellas · Stock físico {fisico} · Comprometido {comprometido} · Disponible {disponible}</p>
+    {cantidad > 0 && cantidad > fisico &&
+      <Alert tone="warning">Faltan {cantidadLegible(cantidad - fisico, 1, 'Botella')} para este retiro.</Alert>}
+  </>;
 }
 
 function nombreEstado(codigo: string): string {

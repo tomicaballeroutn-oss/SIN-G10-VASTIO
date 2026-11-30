@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Motivo } from '../../api/catalogos';
 import { _reiniciarCliente } from '../../api/cliente';
 import type { Existencias, UbicacionConsultable } from '../../api/stock';
-import { backendFalso, json, montar, pedidos, sesionDe, type Pedido } from '../../test/backendFalso';
+import { backendFalso, json, montar, pedidos, problema, sesionDe, type Pedido } from '../../test/backendFalso';
 
 const FERNET = { id: 1, nombre: 'Fernet Branca', presentacion: '750 ml', tipo: 'Destilado', unidad: 'Caja', unidadesPorBulto: 6, activo: true };
 const UBICACIONES: UbicacionConsultable[] = [{ ubicacion: { id: 4, nombre: 'Barra Santa Bárbara', tipo: 'BARRA' } }];
@@ -26,14 +26,17 @@ function backend({ metodo, ruta, cuerpo }: Pedido) {
     const { cantidadContada } = cuerpo as { cantidadContada: number };
     return json(200, { registrado: cantidadContada !== 10, movimientoId: 1, tipo: 'AJUSTE', saldoAnterior: 10, saldo: cantidadContada, diferencia: cantidadContada - 10, avisoSaldoNegativo: false });
   }
+  if (ruta === '/ajustes/rotura/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
   if (metodo === 'POST' && ruta === '/ajustes/rotura') {
     const { cantidad } = cuerpo as { cantidad: number };
+    if (cantidad > 10) return problema(422, 'STOCK_INSUFICIENTE', 'Stock insuficiente. Ajustá las cantidades o registrá un ingreso.');
     return json(200, { registrado: true, movimientoId: 2, tipo: 'MERMA', saldoAnterior: 10, saldo: 10 - cantidad, diferencia: -cantidad, avisoSaldoNegativo: 10 - cantidad < 0 });
   }
   return undefined;
 }
 
 beforeEach(() => {
+  localStorage.clear();
   _reiniciarCliente();
 });
 
@@ -78,7 +81,7 @@ describe('UI-38 · ajuste de stock', () => {
     expect(await screen.findByText('El recuento de Fernet Branca 750 ml coincide con el saldo: no hay nada para registrar.')).toBeInTheDocument();
   });
 
-  it('una rotura que deja saldo negativo avisa que se le contó a Compras y Administración', async () => {
+  it('una rotura superior al saldo mantiene el formulario abierto con el error', async () => {
     const fetchMock = backendFalso(sesionDe(['COMPRAS']), backend);
     const persona = userEvent.setup();
     montar('/existencias');
@@ -94,7 +97,7 @@ describe('UI-38 · ajuste de stock', () => {
     await persona.type(within(dialogo).getByRole('textbox', { name: /Detalle/ }), 'Se cayó un cajón');
     await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
 
-    expect(await screen.findByText(/El saldo quedó negativo: avisamos a Compras y Administración/)).toBeInTheDocument();
+    expect(await screen.findByText(/Stock insuficiente. Ajustá las cantidades/)).toBeInTheDocument();
     expect(pedidos(fetchMock).find((p) => p.ruta === '/ajustes/rotura')?.cuerpo).toEqual({
       ubicacionId: 4, bebidaId: 1, cantidad: 12, motivoId: 11, detalle: 'Se cayó un cajón',
     });
@@ -109,6 +112,41 @@ describe('UI-38 · ajuste de stock', () => {
     await persona.click(within(dialogo).getAllByRole('button', { name: 'Sumar 1' })[0]);
     await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
     expect(pedidos(fetchMock).find((p) => p.ruta === '/ajustes/rotura')?.cuerpo).toMatchObject({ motivoId: 80 });
+  });
+
+  it('recupera una rotura confirmada con respuesta perdida después de cerrar el diálogo', async () => {
+    let saldo = 10;
+    const respuestas = new Map<string, object>();
+    const fetchMock = backendFalso(sesionDe(['COMPRAS']), (p) => {
+      if (p.ruta !== '/ajustes/rotura') return backend(p);
+      const init = fetchMock.mock.calls.at(-1)?.[1];
+      const clave = new Headers(init?.headers).get('Idempotency-Key')!;
+      const previa = respuestas.get(clave);
+      if (previa) return json(200, previa);
+      const { cantidad } = p.cuerpo as { cantidad: number };
+      const saldoAnterior = saldo;
+      saldo -= cantidad;
+      respuestas.set(clave, { registrado: true, tipo: 'MERMA', saldoAnterior, saldo, diferencia: -cantidad });
+      throw new TypeError('Respuesta perdida');
+    });
+    const persona = userEvent.setup();
+    montar('/existencias');
+    const dialogo = await abrir(persona, 'Declarar rotura');
+    await persona.click(within(dialogo).getAllByRole('button', { name: 'Sumar 1' })[1]);
+    await persona.type(within(dialogo).getByRole('textbox', { name: /Detalle/ }), 'Una botella');
+    await persona.click(within(dialogo).getByRole('button', { name: 'Declarar rotura' }));
+    await within(dialogo).findByText(/No pudimos comunicarnos/);
+    expect(saldo).toBe(9);
+    await persona.click(within(dialogo).getByRole('button', { name: 'Cancelar' }));
+    const reabierto = await abrir(persona, 'Declarar rotura');
+    await persona.click(within(reabierto).getByRole('button', { name: 'Recuperar rotura' }));
+    await screen.findByText(/Rotura de Fernet Branca 750 ml registrada/);
+
+    const intentos = fetchMock.mock.calls.filter(([ruta]) => ruta.endsWith('/ajustes/rotura'));
+    expect(intentos).toHaveLength(2);
+    expect(intentos[0][1]?.body).toBe(intentos[1][1]?.body);
+    expect(respuestas.size).toBe(1);
+    expect(saldo).toBe(9);
   });
 
   it.each(['ausente', 'inactivo', 'renombrado', 'otro ámbito'])('no declara rotura si el motivo está %s', async (caso) => {

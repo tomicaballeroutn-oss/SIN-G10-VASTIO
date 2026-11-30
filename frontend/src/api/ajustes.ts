@@ -1,3 +1,4 @@
+import { rutaStock } from './operacionesStock';
 import { api } from './cliente';
 
 /** Id de V2 (ámbito Ajuste): preselección del recuento, si sigue activo. */
@@ -18,11 +19,11 @@ export interface ResultadoAjuste {
   saldoAnterior: number;
   saldo: number;
   diferencia: number;
-  /** Quedó negativo y se avisó a Compras y Administración. */
+  /** Campo de compatibilidad. Las salidas sin saldo se rechazan. */
   avisoSaldoNegativo: boolean;
 }
 
 export const ajustes = {
-  recuento: (datos: DatosAjuste & { cantidadContada: number }) => api<ResultadoAjuste>('/ajustes/recuento', { metodo: 'POST', cuerpo: datos }),
-  rotura: (datos: DatosAjuste & { cantidad: number }) => api<ResultadoAjuste>('/ajustes/rotura', { metodo: 'POST', cuerpo: datos }),
+  recuento: (datos: DatosAjuste & { cantidadContada: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/recuento', resolver), { metodo: 'POST', cuerpo: resolver ? undefined : datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+  rotura: (datos: DatosAjuste & { cantidad: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/rotura', resolver), { metodo: 'POST', cuerpo: resolver ? undefined : datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
 };

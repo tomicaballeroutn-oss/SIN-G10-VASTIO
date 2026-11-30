@@ -28,7 +28,7 @@ class MigracionesIT {
     TransactionTemplate transacciones;
 
     @Test
-    void creaLas43Tablas() {
+    void creaLas44Tablas() {
         Integer tablas = jdbc.queryForObject("""
                 SELECT count(*) FROM information_schema.tables
                 WHERE table_schema = 'public'
@@ -36,11 +36,15 @@ class MigracionesIT {
                   AND table_name <> 'flyway_schema_history'
                 """, Integer.class);
 
-        assertThat(tablas).isEqualTo(43);
+        assertThat(tablas).isEqualTo(44);
         assertThat(jdbc.queryForList("""
                 SELECT column_name FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'operacion_stock_idempotente'
-                """, String.class)).containsExactlyInAnyOrder("alcance", "usuario_id", "clave", "huella", "respuesta");
+                """, String.class)).containsExactlyInAnyOrder("alcance", "usuario_id", "clave", "huella", "respuesta", "cancelada");
+        assertThat(jdbc.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'preparacion_evento_cancelada'
+                """, String.class)).containsExactlyInAnyOrder("evento_id", "clave", "huella");
         assertThat(jdbc.queryForObject("""
                 SELECT is_nullable FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'preparacion_evento' AND column_name = 'aviso_compromisos'

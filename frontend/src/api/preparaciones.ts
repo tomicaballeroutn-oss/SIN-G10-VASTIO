@@ -1,3 +1,4 @@
+import { rutaStock } from './operacionesStock';
 import { api, type Rol } from './cliente';
 import type { UbicacionResumen, EventoDeBarra } from './entregas';
 import type { RenglonIngreso } from './ingresos';
@@ -41,7 +42,7 @@ export interface SolicitudPreparacion {
 }
 export const preparaciones = {
   consultar: (id: number) => api<PantallaPreparacion>(`/eventos/${id}/preparaciones`),
-  registrar: (id: number, clave: string, cuerpo: SolicitudPreparacion, usuarioId?: number) => api<Preparacion>(`/eventos/${id}/preparaciones`, {
+  registrar: (id: number, clave: string, cuerpo: SolicitudPreparacion, usuarioId?: number, resolver = false) => api<Preparacion>(rutaStock(`/eventos/${id}/preparaciones`, resolver), {
     metodo: 'POST', cuerpo, cabeceras: { 'Idempotency-Key': clave }, usuarioId,
   }),
 };

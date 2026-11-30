@@ -71,7 +71,7 @@ public class EntregaController {
         return respuesta(entregas.pantalla(eventoId, barraId, UsuarioActual.de(jwt)));
     }
 
-    @PostMapping("/eventos/{eventoId}/entregas/{barraId}/retiros")
+    @PostMapping({"/eventos/{eventoId}/entregas/{barraId}/retiros", "/eventos/{eventoId}/entregas/{barraId}/retiros/{resolucion:resolucion}"})
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Registrar un retiro a la barra", description = """
             Solo con el evento en curso (si no, 409). El primer retiro abre la entrega y registra SALIDA_BARRA; los
@@ -80,11 +80,12 @@ public class EntregaController {
             Si la barra tiene abierta la entrega de otro evento, 409 («Primero registrá la devolución de …»). Un saldo
             insuficiente bloquea el retiro con 422. Requiere Idempotency-Key. Devuelve la entrega actualizada.""")
     public EntregaResponse retirar(@PathVariable long eventoId, @PathVariable short barraId,
-            @RequestHeader("Idempotency-Key") String clave, @Valid @RequestBody RetiroRequest pedido,
+            @RequestHeader("Idempotency-Key") String clave,
+            @PathVariable(required = false) String resolucion, @Valid @RequestBody RetiroRequest pedido,
             @AuthenticationPrincipal Jwt jwt) {
         UsuarioActual quien = UsuarioActual.de(jwt);
         try {
-            return idempotencia.ejecutar("retiro/" + eventoId + "/" + barraId, quien.id(), clave, pedido, EntregaResponse.class,
+            return idempotencia.ejecutar("retiro/" + eventoId + "/" + barraId, quien.id(), clave, resolucion != null, pedido, EntregaResponse.class,
                     () -> respuesta(entregas.retirar(eventoId, barraId, pedido.datos(), quien)),
                     () -> entregas.autorizarRetiro(eventoId, barraId, quien));
         } catch (ProblemaException ex) {

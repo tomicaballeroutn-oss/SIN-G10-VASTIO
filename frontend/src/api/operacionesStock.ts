@@ -21,6 +21,10 @@ const RECHAZOS = new Set([
   'SIN_RETIRO_DIRECTO', 'RETIRO_VACIO', 'BEBIDA_REPETIDA_EN_RETIRO', 'STOCK_ATRIBUIDO_A_OTRO_EVENTO',
 ]);
 
+export function rutaStock(ruta: string, resolver: boolean) {
+  return resolver ? ruta + '/resolucion' : ruta;
+}
+
 export function suscribirStock(cambio: () => void) {
   window.addEventListener('storage', cambio);
   window.addEventListener(CAMBIO, cambio);
@@ -80,6 +84,14 @@ function leer<P>(llave: string): Pendiente<P> | null {
   return { ...pendiente, sinResolver: pendiente.sinResolver ?? 1 };
 }
 
+export function leerClavePendiente(ambito: AmbitoStock) {
+  try {
+    return leer<unknown>(llaveDe(ambito))?.clave;
+  } catch {
+    return undefined;
+  }
+}
+
 function escribir<P>(llave: string, operacion: Pendiente<P> | null) {
   if (operacion) localStorage.setItem(llave, JSON.stringify(operacion));
   else localStorage.removeItem(llave);
@@ -90,16 +102,25 @@ export async function enviarOperacionStock<P, R>(
   ambito: AmbitoStock,
   solicitar: (pedido: P, clave: string, usuarioId: number) => Promise<R>,
   nueva?: { pedido: P },
+  resolverClave?: string,
 ): Promise<{ respuesta: R; pedido: P }> {
   const [usuarioId, tipo] = ambito;
   const llave = llaveDe(ambito);
   const locks = navigator.locks;
-  if (!locks) throw sinAlmacenamiento();
+  if (globalThis.isSecureContext === false) {
+    throw new ProblemaApi(0, 'CONTEXTO_INSEGURO', 'Operación de stock',
+      'Abrí Vastio mediante HTTPS para guardar o recuperar movimientos de stock.');
+  }
+  if (!locks) {
+    throw new ProblemaApi(0, 'WEB_LOCKS_NO_DISPONIBLE', 'Operación de stock',
+      'Este navegador no admite Web Locks. Usá una versión actualizada de un navegador compatible.');
+  }
 
   const operacion = await locks.request(llave, () => {
     try {
       const anterior = leer<P>(llave);
-      const siguiente = nueva ? anterior === null && { ...nueva, clave: claveSegura(), sinResolver: 1 }
+      if (resolverClave !== undefined && anterior?.clave === resolverClave) return anterior;
+      const siguiente = resolverClave !== undefined ? null : nueva ? anterior === null && { ...nueva, clave: claveSegura(), sinResolver: 1 }
         : anterior && { ...anterior, sinResolver: anterior.sinResolver + 1 };
       if (siguiente) {
         escribir(llave, siguiente);
@@ -128,6 +149,11 @@ export async function enviarOperacionStock<P, R>(
     respuesta = await solicitar(operacion.pedido, operacion.clave, usuarioId);
   } catch (error) {
     if (error instanceof ProblemaApi) {
+      if (error.status === 409 && error.codigo === 'OPERACION_CANCELADA') {
+        await registrarResultado(true);
+        throw error;
+      }
+      if (resolverClave !== undefined) throw error;
       const validacionInicial = nueva && error.status === 400 && error.codigo === 'DATOS_INVALIDOS';
       const rechazoDeNegocio = RECHAZOS.has(error.codigo) && !(tipo === 'retiro' && error.codigo.startsWith('UBICACION_'));
       if (validacionInicial || rechazoDeNegocio) await registrarResultado(false);

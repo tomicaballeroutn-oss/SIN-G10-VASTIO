@@ -153,3 +153,51 @@ En main se registraron 59 aprobadas, 34 fallidas y una omisión prevista. A las 
 La suite general definitiva de la rama ejecutó 102 casos. Terminó con 69 aprobados, las mismas 32 fallas de la tabla y la omisión prevista de la operación del Sprint 3 en móvil. El cotejo por archivo, caso, proyecto y causa no encontró fallas nuevas respecto de las reproducidas en main. Los casos de la corrección y el pase focalizado aprobaron.
 
 **Veredicto — APTO CON OBSERVACIONES NO BLOQUEANTES.** B2 quedó verificado con stock real y las siete correcciones anteriores se conservaron. Las fallas preexistentes de Playwright quedan documentadas por separado. Para desplegar, se mantiene el corte coordinado de clientes y la recarga de las pestañas que aún estén en la versión anterior.
+
+## Cierre de B2.1 para solicitudes abandonadas
+
+La tercera auditoría reprodujo el bloqueo en `d2fa245024e3ec5d69dd5367a5cd4fb9204fb92b`. El navegador escribió el intento y se cerró antes de enviar el HTTP. Los tres reintentos devolvieron `422 MOTIVO_INVALIDO`. Cada respuesta descartó su propio envío y el registro conservó la incertidumbre del envío abandonado, por lo que una carga corregida quedó bloqueada.
+
+### Resolución persistente
+
+El panel **Operaciones de stock pendientes** ofrece **Recuperar** y **Cancelar si sigue pendiente**. La segunda acción envía la clave, el recurso y el cuerpo originales a la ruta de escritura con el sufijo `/resolucion`, usando el mismo método HTTP. La recuperación conserva la ruta original. El panel sigue disponible cuando la bebida desaparece de Existencias.
+
+| Resultado | Tratamiento |
+| --- | --- |
+| Confirmado | El servidor devuelve el comprobante original y el navegador retira el pendiente de esa clave. |
+| Incierto | Un cierre, una respuesta perdida o un rechazo individual con otro envío incierto conserva el pendiente. Se puede reintentar o resolver. |
+| Rechazado | El error de validación o de negocio se informa para el envío correspondiente. El cliente permite corregir directamente cuando quedaron descartados todos los envíos que registró. Con incertidumbre restante, la acción de resolución permite cerrar la clave. |
+| Cancelado | Una resolución que gana la carrera persiste la cancelación. Devuelve `409 OPERACION_CANCELADA`, incluso si la respuesta se pierde y se vuelve a resolver. Una ejecución posterior de la misma clave y carga recibe el mismo código y no mueve existencias. |
+
+En retiro, recuento, rotura y carga inicial, ejecución y resolución usan la misma restricción única de PostgreSQL por alcance, usuario y clave. La inserción que compite espera al final de la transacción que tomó la clave. Si esa transacción confirma, se devuelve el comprobante. Si revierte, la resolución puede registrar la cancelación. En preparación, la identidad histórica es por evento y clave. Se mantiene ese alcance y se usa el bloqueo del evento para serializar el registro de la preparación y su cancelación. La comprobación del contenido sigue vigente en los cinco casos.
+
+Flyway V23 agrega el estado de cancelación con valor inicial falso para las filas V22 y una tabla para las claves de preparación canceladas. La cancelación de una clave y los comprobantes se conservan entre reinicios. El retiro comprueba también la autorización contextual vigente. En los otros casos la resolución conserva el mismo permiso HTTP que el alta. La interfaz mantiene la separación por cuenta. Una cuenta que perdió acceso necesita recuperar su autorización para resolver ese pendiente.
+
+El despliegue requiere completar la actualización del backend y Flyway V23 antes de habilitar las rutas de resolución. Retirar de servicio previamente las instancias anteriores y recargar las pestañas. Las rutas anteriores de registro y `Idempotency-Key` mantienen su contrato. Usar un contexto seguro y un navegador compatible con Web Locks. La interfaz distingue HTTPS, falta de Web Locks y error de almacenamiento.
+
+| Zona | Archivos |
+| --- | --- |
+| Resolución y transacciones | `OperacionStockIdempotente.java`, `OperacionStockCancelada.java`, `PreparacionService.java` y `V23__cancelacion_operaciones_stock.sql`. |
+| Contrato HTTP | `AjusteController.java`, `EntregaController.java`, `InventarioInicialController.java` y `PreparacionController.java`. |
+| Cliente | `operacionesStock.ts`, `ajustes.ts`, `entregas.ts`, `inventarioInicial.ts`, `preparaciones.ts` y `OperacionesPendientes.tsx`. |
+| Regresión | `AjusteIT.java`, `OperacionStockIdempotenteIT.java`, `MigracionesIT.java` y `merma-concurrente.spec.ts`. |
+
+### Verificación de cierre
+
+- Chrome y PostgreSQL 17.11 reprodujeron el cierre antes del HTTP, el reinicio completo del navegador y los tres rechazos con `MOTIVO_INVALIDO`. La resolución devolvió `OPERACION_CANCELADA` para la solicitud original y para un envío tardío. La operación corregida usó una clave nueva y dejó el stock en 9.
+- Al perder la respuesta de una operación que confirmó, se reiniciaron el backend y Chrome. La resolución devolvió el mismo comprobante con saldo 9. Dos mermas legítimas posteriores obtuvieron asientos distintos, con saldos 8 y 7. Se verificaron mensajes distintos al simular la ausencia de Web Locks y de un contexto seguro en Chrome.
+
+- Se terminó otra instancia del backend mientras la solicitud de Chrome esperaba un bloqueo de fila, observado en `pg_stat_activity`. PostgreSQL revirtió la clave y dejó el stock en 7. Después de reiniciar el backend, el mismo pendiente confirmó una vez y dejó el saldo en 6.
+- Flyway aplicó V22 y V23 a una copia V21 con datos y también aplicó V23 por separado a una base que ya había registrado una rotura bajo V22. Se verificó que la ruta normal y la de resolución devolvieran el mismo comprobante y que el saldo siguiera en 9. Un backend V22 respondió 404 a la ruta de resolución.
+- Los cinco consumidores rechazaron las ejecuciones tardías con `OPERACION_CANCELADA`. La cuenta de Barra fuera de jornada recibió 403 al intentar resolver un retiro. La prueba transaccional de PostgreSQL verificó las dos ramas de la carrera entre ejecución y resolución.
+- Playwright focalizado aprobó 14 casos en Chrome. Los casos con respuestas superpuestas y el producto agotado mantuvieron los saldos de 9 y 0, respectivamente.
+
+- En Chrome con HTTP fuera de loopback, el cliente bloqueó el envío con el mensaje de HTTPS. En un contexto seguro con Web Locks deshabilitado mostró el mensaje de compatibilidad. Cerrar una pestaña liberó el bloqueo.
+- La regresión general de Playwright ejecutó 106 casos. Aprobó 73, omitió el caso móvil previsto y reprodujo los mismos 32 casos fallidos que la comparación anterior con `main`. El caso de jornada falló primero porque la copia tenía el evento de muestra del día anterior. Al repetir con ese evento fechado el día de la prueba se reprodujo la misma ambigüedad del selector de contraseña que en `main`. El resto coincidió por caso, proyecto y motivo.
+
+- Vitest aprobó los 699 casos en 72 archivos en el pase en serie. La corrida concurrente había agotado el límite fijo de un caso de Ayuda. ESLint y el build de producción finalizaron correctamente.
+
+- Maven verify completó 69 pruebas unitarias y 1013 pruebas de integración sin errores ni omisiones. Se repitió la suite completa después de ajustar la prueba de esquema que todavía esperaba V22.
+- La simulación de integración tomó como base el `main` remoto `db58c8d06486e1d07e452bd8d429c03e6035b902`. El árbol resultante coincidió con el del commit de cierre.
+
+**Veredicto de cierre. APTO CON OBSERVACIONES NO BLOQUEANTES.** B2.1 queda resuelto para intentos abandonados y B2.2 conserva la recuperación con saldo cero. Las observaciones corresponden a las fallas preexistentes de Playwright y a las condiciones de despliegue ya documentadas.

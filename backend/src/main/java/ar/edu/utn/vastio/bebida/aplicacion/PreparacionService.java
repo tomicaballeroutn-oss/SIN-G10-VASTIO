@@ -10,6 +10,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.EntityManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,11 +41,12 @@ public class PreparacionService {
     private final CompromisosStock compromisos;
     private final EntityManager em;
     private final Clock reloj;
+    private final JdbcTemplate jdbc;
 
     public PreparacionService(PreparacionRepository preparaciones, MovimientoStockRepository movimientos,
             MovimientoService motor, UbicacionRepository ubicaciones, BebidaRepository bebidas,
             ConsultaEventoService consultas, OperacionEventoService operaciones, NotificacionService avisos,
-            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj, CompromisosStock compromisos) {
+            OrdenPreparacionRepository ordenes, EntityManager em, Clock reloj, CompromisosStock compromisos, JdbcTemplate jdbc) {
         this.compromisos = compromisos;
         this.ordenes = ordenes;
         this.preparaciones = preparaciones;
@@ -57,6 +59,7 @@ public class PreparacionService {
         this.avisos = avisos;
         this.em = em;
         this.reloj = reloj;
+        this.jdbc = jdbc;
     }
 
     public record Renglon(long bebidaId, BigDecimal cantidad) { }
@@ -83,10 +86,14 @@ public class PreparacionService {
 
     @Transactional
     public Resultado registrar(long eventoId, String clave, Datos datos, long usuarioId) {
+        return registrar(eventoId, clave, datos, usuarioId, false);
+    }
+
+    @Transactional(noRollbackFor = OperacionStockCancelada.class)
+    public Resultado registrar(long eventoId, String clave, Datos datos, long usuarioId, boolean resolver) {
         if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
             throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir la preparación antes de registrar.");
         }
-        validarCantidades(datos);
         String huella = huella(datos);
         // Serializa también solicitudes con una clave nueva para este evento. Se refresca después de esperar.
         EventoOperativo evento = operaciones.bloquear(eventoId);
@@ -98,6 +105,22 @@ public class PreparacionService {
             // Antes de estado, actividad del catálogo o configuración: recuperar un commit nunca vuelve a mover stock.
             return new Resultado(registrada(anterior.get()), true);
         }
+        Optional<String> cancelada = jdbc.query("""
+                SELECT huella FROM preparacion_evento_cancelada WHERE evento_id = ? AND clave = ?
+                """, (rs, fila) -> rs.getString("huella"), eventoId, clave).stream().findFirst();
+        if (cancelada.isPresent()) {
+            if (!cancelada.get().equals(huella)) {
+                throw ProblemaException.conflicto("CLAVE_REUTILIZADA", "Esta confirmación corresponde a otra carga.");
+            }
+            throw new OperacionStockCancelada();
+        }
+        if (resolver) {
+            jdbc.update("""
+                    INSERT INTO preparacion_evento_cancelada (evento_id, clave, huella) VALUES (?, ?, ?)
+                    """, eventoId, clave, huella);
+            throw new OperacionStockCancelada();
+        }
+        validarCantidades(datos);
         if (evento.estado() != EstadoEvento.CONFIRMADO && evento.estado() != EstadoEvento.EN_CURSO) {
             throw ProblemaException.conflicto("ESTADO_NO_PERMITE", "El evento está en %s: prepará bebida con el evento confirmado o en curso."
                     .formatted(evento.nombreDelEstado()));

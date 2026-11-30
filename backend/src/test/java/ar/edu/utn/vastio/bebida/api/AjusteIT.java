@@ -79,6 +79,31 @@ class AjusteIT {
         rotura(personas.de(rol), 1, 11, null).andExpect(status().isForbidden());
     }
 
+    @Test
+    void cancelarCierraLaClaveSinDescontarYDevuelveElComprobanteSiYaSeConfirmo() throws Exception {
+        saldo(10);
+        var cuerpo = """
+                {"ubicacionId":4,"bebidaId":%d,"motivoId":11,"cantidad":1}
+                """.formatted(ron);
+        var autorizacion = personas.bearer(compras());
+        var ruta = "/api/v1/ajustes/rotura";
+        for (String destino : List.of(ruta + "/resolucion", ruta, ruta + "/resolucion")) {
+            mvc.perform(post(destino).header(HttpHeaders.AUTHORIZATION, autorizacion)
+                            .header("Idempotency-Key", "rotura-cancelada")
+                            .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        }
+        assertThat(saldoActual()).isEqualByComparingTo("10");
+
+        String anterior = mvc.perform(post(ruta).header(HttpHeaders.AUTHORIZATION, autorizacion)
+                        .header("Idempotency-Key", "rotura-confirmada").contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        mvc.perform(post(ruta + "/resolucion").header(HttpHeaders.AUTHORIZATION, autorizacion)
+                        .header("Idempotency-Key", "rotura-confirmada").contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().json(anterior));
+        assertThat(saldoActual()).isEqualByComparingTo("9");
+    }
+
     // ---------- recuento ----------
 
     @Test

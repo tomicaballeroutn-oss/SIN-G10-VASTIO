@@ -1,3 +1,4 @@
+import { rutaStock } from './operacionesStock';
 import { api } from './cliente';
 
 /** Cantidad de una bebida en botellas; 0 la saca de la carga. */
@@ -19,6 +20,6 @@ export interface CargaInicial {
 
 export const inventarioInicial = {
   consultar: (ubicacionId: number) => api<CargaInicial>(`/inventario-inicial/${ubicacionId}`),
-  guardar: (ubicacionId: number, renglones: RenglonCarga[], clave: string, usuarioId?: number) =>
-    api<CargaInicial>(`/inventario-inicial/${ubicacionId}`, { metodo: 'PUT', cuerpo: { renglones }, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+  guardar: (ubicacionId: number, renglones: RenglonCarga[], clave: string, usuarioId?: number, resolver = false) =>
+    api<CargaInicial>(rutaStock(`/inventario-inicial/${ubicacionId}`, resolver), { metodo: 'PUT', cuerpo: { renglones }, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
 };

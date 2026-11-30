@@ -9,7 +9,8 @@ test.setTimeout(90_000);
 async function preparar(request: APIRequestContext, info: TestInfo, ubicacionId: number, inicial: number) {
   const sesion = await request.post('/api/v1/auth/login', { data: { nombreUsuario, contrasena } });
   expect(sesion.ok()).toBeTruthy();
-  const headers = { Authorization: 'Bearer ' + (await sesion.json()).tokenAcceso };
+  const { tokenAcceso, usuario } = await sesion.json();
+  const headers = { Authorization: 'Bearer ' + tokenAcceso };
   const nombre = 'ZZ Merma B2 ' + info.project.name + ' ' + randomUUID().slice(0, 8);
   const alta = await request.post('/api/v1/bebidas', {
     headers, data: { nombre, presentacion: '750 ml', tipoId: 3, unidadId: 1, unidadesPorBulto: 6 },
@@ -42,7 +43,7 @@ async function preparar(request: APIRequestContext, info: TestInfo, ubicacionId:
 
   await recuento(inicial);
   expect(await saldo()).toBe(inicial);
-  return { nombre, recuento, saldo, abrir };
+  return { nombre, recuento, saldo, abrir, bebidaId, usuarioId: usuario.id as number };
 }
 
 async function ingresar(page: Page) {
@@ -142,4 +143,85 @@ test('una merma en curso se recupera sin fila de existencias al cerrar la pesta�
   expect(recuperada.request().postData()).toBe(cuerpo);
   await expect(reabierta.getByText('Operación de stock recuperada.')).toBeVisible();
   expect(await saldo()).toBe(0);
+});
+
+
+test('un envío abandonado y rechazado se cancela antes de registrar una merma corregida', async ({ page, context, request }, info) => {
+  const { abrir, saldo, bebidaId, usuarioId } = await preparar(request, info, 1, 10);
+  await ingresar(page);
+  const ambito = [usuarioId, 'rotura', '1/' + bebidaId];
+  const llave = 'vastio:stock:v1:' + JSON.stringify(ambito);
+  const cuerpo = { ubicacionId: 1, bebidaId, cantidad: 1, motivoId: 12 };
+  await page.evaluate(({ ambito, cuerpo }) => {
+    const modulo = '/src/api/operacionesStock.ts';
+    void import(modulo).then(({ enviarOperacionStock }) =>
+      enviarOperacionStock(ambito, () => new Promise(() => {}), { pedido: cuerpo }));
+  }, { ambito, cuerpo });
+  await page.waitForFunction((llave) => localStorage.getItem(llave), llave);
+  const clave = await page.evaluate((llave) => JSON.parse(localStorage.getItem(llave)!).clave as string, llave);
+  await page.close();
+
+  const otra = await context.newPage();
+  await otra.goto('/existencias');
+  await otra.getByText('Operaciones de stock pendientes (1)', { exact: true }).click();
+  for (let i = 0; i < 2; i++) {
+    const rechazo = otra.waitForResponse((r) => r.url().endsWith('/ajustes/rotura'));
+    await otra.getByRole('button', { name: /^Recuperar rotura de ubicación 1/ }).click();
+    expect(await (await rechazo).json()).toMatchObject({ codigo: 'MOTIVO_INVALIDO' });
+  }
+
+  const cancelacion = otra.waitForResponse((r) => r.url().endsWith('/ajustes/rotura/resolucion'));
+  await otra.getByRole('button', { name: /^Cancelar si sigue pendiente rotura de ubicación 1/ }).click();
+  const terminal = await cancelacion;
+  expect(terminal.request().headers()['idempotency-key']).toBe(clave);
+  expect(await terminal.json()).toMatchObject({ codigo: 'OPERACION_CANCELADA' });
+  await expect(otra.getByText(/Intento cancelado/)).toBeVisible();
+  const tardia = await otra.evaluate(async ({ clave, cuerpo, url, autorizacion }) => {
+    const respuesta = await fetch(url, {
+      method: 'POST', headers: { Authorization: autorizacion, 'Content-Type': 'application/json', 'Idempotency-Key': clave },
+      body: JSON.stringify(cuerpo),
+    });
+    return { status: respuesta.status, datos: await respuesta.json() };
+  }, { clave, cuerpo, url: terminal.url().replace(/\/resolucion$/, ''), autorizacion: (await terminal.request().allHeaders()).authorization });
+  expect(tardia).toMatchObject({ status: 409, datos: { codigo: 'OPERACION_CANCELADA' } });
+  expect(await saldo()).toBe(10);
+
+  const corregida = await abrir(otra);
+  await corregida.getByRole('button', { name: 'Sumar 1' }).last().click();
+  const nueva = otra.waitForResponse((r) => r.url().endsWith('/ajustes/rotura'));
+  await corregida.getByRole('button', { name: 'Declarar rotura' }).click();
+  const respuesta = await nueva;
+  expect(respuesta.status()).toBe(200);
+  expect(respuesta.request().headers()['idempotency-key']).not.toBe(clave);
+  expect(await saldo()).toBe(9);
+});
+
+test('cancelar devuelve el comprobante si otra pestaña ya confirmó la misma clave', async ({ page, context, request }, info) => {
+  const { abrir, saldo } = await preparar(request, info, 1, 10);
+  await ingresar(page);
+  const dialogo = await abrir(page);
+  const confirmada = Promise.withResolvers<void>();
+  const devolver = Promise.withResolvers<void>();
+  await page.route(RUTA, async (ruta) => {
+    const respuesta = await ruta.fetch();
+    expect(respuesta.status()).toBe(200);
+    confirmada.resolve();
+    await devolver.promise;
+    await ruta.fulfill({ response: respuesta });
+  });
+  await dialogo.getByRole('button', { name: 'Sumar 1' }).last().click();
+  await dialogo.getByRole('button', { name: 'Declarar rotura' }).click();
+  await confirmada.promise;
+  try {
+    const otra = await context.newPage();
+    await otra.goto('/existencias');
+    await otra.getByText('Operaciones de stock pendientes (1)', { exact: true }).click();
+    const resolver = otra.waitForResponse((r) => r.url().endsWith('/ajustes/rotura/resolucion'));
+    await otra.getByRole('button', { name: /^Cancelar si sigue pendiente rotura de ubicación 1/ }).click();
+    expect(await (await resolver).json()).toMatchObject({ saldo: 9 });
+    await expect(otra.getByText('Operación de stock recuperada.')).toBeVisible();
+    expect(await saldo()).toBe(9);
+  } finally {
+    devolver.resolve();
+  }
 });

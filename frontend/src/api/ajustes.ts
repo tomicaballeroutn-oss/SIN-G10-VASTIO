@@ -24,6 +24,6 @@ export interface ResultadoAjuste {
 }
 
 export const ajustes = {
-  recuento: (datos: DatosAjuste & { cantidadContada: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/recuento', resolver), { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
-  rotura: (datos: DatosAjuste & { cantidad: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/rotura', resolver), { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+  recuento: (datos: DatosAjuste & { cantidadContada: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/recuento', resolver), { metodo: 'POST', cuerpo: resolver ? undefined : datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+  rotura: (datos: DatosAjuste & { cantidad: number }, clave: string, usuarioId?: number, resolver = false) => api<ResultadoAjuste>(rutaStock('/ajustes/rotura', resolver), { metodo: 'POST', cuerpo: resolver ? undefined : datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
 };

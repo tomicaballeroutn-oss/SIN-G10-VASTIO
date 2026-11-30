@@ -107,7 +107,7 @@ export const entregas = {
   jornada: () => api<EventoDeLaJornada[]>('/entregas/jornada'),
   pantalla: (eventoId: number, barraId: number) => api<Entrega>(`/eventos/${eventoId}/entregas/${barraId}`),
   retirar: (eventoId: number, barraId: number, datos: DatosRetiro, clave: string, usuarioId?: number, resolver = false) =>
-    api<Entrega>(rutaStock(`/eventos/${eventoId}/entregas/${barraId}/retiros`, resolver), { metodo: 'POST', cuerpo: datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
+    api<Entrega>(rutaStock(`/eventos/${eventoId}/entregas/${barraId}/retiros`, resolver), { metodo: 'POST', cuerpo: resolver ? undefined : datos, cabeceras: { 'Idempotency-Key': clave }, usuarioId }),
   devolver: (eventoId: number, barraId: number, datos: DatosDevolucion) =>
     api<Devolucion>(`/eventos/${eventoId}/entregas/${barraId}/devolucion`, { metodo: 'POST', cuerpo: datos }),
 };

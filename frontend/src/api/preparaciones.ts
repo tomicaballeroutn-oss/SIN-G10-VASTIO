@@ -43,6 +43,6 @@ export interface SolicitudPreparacion {
 export const preparaciones = {
   consultar: (id: number) => api<PantallaPreparacion>(`/eventos/${id}/preparaciones`),
   registrar: (id: number, clave: string, cuerpo: SolicitudPreparacion, usuarioId?: number, resolver = false) => api<Preparacion>(rutaStock(`/eventos/${id}/preparaciones`, resolver), {
-    metodo: 'POST', cuerpo, cabeceras: { 'Idempotency-Key': clave }, usuarioId,
+    metodo: 'POST', cuerpo: resolver ? undefined : cuerpo, cabeceras: { 'Idempotency-Key': clave }, usuarioId,
   }),
 };

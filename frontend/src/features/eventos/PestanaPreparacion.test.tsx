@@ -32,6 +32,7 @@ function backend(roles: Rol[] = ['COMPRAS'], pantalla = PANTALLA, post?: (p: Ped
   return backendFalso(sesionDe(roles), async (p) => {
     if (p.ruta === '/eventos/5') return json(200, fichaDePrueba({ estado: 'CONFIRMADO' }));
     if (p.ruta === '/bebidas') return json(200, [BEBIDA, { ...BEBIDA, id: 13, nombre: 'Gin inactivo', activo: false }]);
+    if (p.ruta === '/eventos/5/preparaciones/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
     if (p.ruta === '/eventos/5/preparaciones') {
       if (p.metodo === 'GET') return json(200, actual);
       const respuesta = await (post?.(p) ?? json(201, PREPARACION));

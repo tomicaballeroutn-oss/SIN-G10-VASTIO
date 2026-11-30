@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -69,6 +70,67 @@ class PreparacionIT {
         em.flush();
         jdbc.update("UPDATE evento SET estado=?, motivo_cancelacion_id=CASE WHEN ?='CANCELADO' THEN 1 ELSE NULL END WHERE evento_id=?", s, s, evento);
         em.clear();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "recuento, obligatorio", "recuento, rango", "recuento, longitud", "recuento, json", "recuento, referencia",
+            "rotura, obligatorio", "rotura, rango", "rotura, longitud", "rotura, json", "rotura, referencia",
+            "retiro, obligatorio", "retiro, rango", "retiro, json", "retiro, referencia",
+            "carga, obligatorio", "carga, rango", "carga, json", "carga, referencia",
+            "preparacion, obligatorio", "preparacion, rango", "preparacion, json", "preparacion, referencia"
+    })
+    void resolverSellaLaClaveAunqueLaCargaFalle(String operacion, String categoria) throws Exception {
+        estado("EN_CURSO");
+        String ruta = switch (operacion) {
+            case "recuento", "rotura" -> "/api/v1/ajustes/" + operacion;
+            case "retiro" -> "/api/v1/eventos/" + evento + "/entregas/2/retiros";
+            case "carga" -> "/api/v1/inventario-inicial/1";
+            default -> "/api/v1/eventos/" + evento + "/preparaciones";
+        };
+        String metodo = operacion.equals("carga") ? "PUT" : "POST";
+        boolean ajuste = operacion.equals("rotura") || operacion.equals("recuento");
+        String cantidad = operacion.equals("recuento") ? "cantidadContada" : "cantidad";
+        int motivo = operacion.equals("rotura") ? 11 : 12;
+        String valido = ajuste
+                ? "{\"ubicacionId\":1,\"bebidaId\":%d,\"%s\":1,\"motivoId\":%d}".formatted(bebida, cantidad, motivo)
+                : operacion.equals("preparacion") ? cuerpo(2, destino, renglon(bebida, "1"))
+                : "{\"renglones\":[" + renglon(bebida, "1") + "]}";
+        String invalido = switch (categoria) {
+            case "obligatorio" -> "{}";
+            case "rango" -> valido.replace("\"" + cantidad + "\":1", "\"" + cantidad + "\":-1");
+            case "longitud" -> valido.substring(0, valido.length() - 1) + ",\"detalle\":\"" + "a".repeat(256) + "\"}";
+            case "json" -> "{";
+            default -> valido.replace("\"bebidaId\":" + bebida, "\"bebidaId\":99999999");
+        };
+        String clave = UUID.randomUUID().toString();
+        String autorizacion = personas.bearer(RolCodigo.COMPRAS);
+        var verbo = org.springframework.http.HttpMethod.valueOf(metodo);
+        // MockMvc comparte la transacción del fixture, que no confirma entre solicitudes.
+        mvc.perform(request(verbo, ruta).header("Authorization", autorizacion)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON).content(invalido))
+                .andExpect(status().is4xxClientError());
+        for (String cargaIgnorada : List.of(invalido, "")) {
+            mvc.perform(request(verbo, ruta + "/resolucion").header("Authorization", autorizacion)
+                            .header("Idempotency-Key", clave).contentType(MediaType.APPLICATION_JSON).content(cargaIgnorada))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        }
+        mvc.perform(request(verbo, ruta).header("Authorization", autorizacion)
+                        .header("Idempotency-Key", clave).contentType(MediaType.APPLICATION_JSON).content(valido))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.codigo").value("OPERACION_CANCELADA"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM movimiento_stock WHERE bebida_id=?", Integer.class, bebida)).isZero();
+    }
+
+    @Test void resolverPreparacionRespetaLaCuentaQueLaRegistro() throws Exception {
+        registrar("clave-de-compras", valido(), RolCodigo.COMPRAS).andExpect(status().isCreated());
+        var solicitud = post("/api/v1/eventos/{id}/preparaciones/resolucion", evento)
+                .header("Idempotency-Key", "clave-de-compras");
+        mvc.perform(solicitud.header("Authorization", personas.bearer(RolCodigo.DIRECCION))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/eventos/{id}/preparaciones/resolucion", evento)
+                        .header("Idempotency-Key", "clave-de-compras").header("Authorization", personas.bearer(RolCodigo.COMPRAS)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.eventoId").value(evento));
+        assertThat(cuenta("movimiento_stock")).isEqualTo(1);
     }
 
     @ParameterizedTest @EnumSource(value=RolCodigo.class, names={"COMPRAS","ADMINISTRACION","COORDINACION","DIRECCION"})

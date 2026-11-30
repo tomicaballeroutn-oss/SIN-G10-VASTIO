@@ -38,7 +38,7 @@ function Formulario({ pantalla, catalogo, alRegistrar }: { pantalla: PantallaPre
   const [aviso, setAviso] = useState('');
   const [validacion, setValidacion] = useState('');
   const operacionStock = useOperacionStock("preparacion", String(pantalla.evento.id),
-    (pedido: SolicitudPreparacion, clave, usuarioId) => preparaciones.registrar(pantalla.evento.id, clave, pedido, usuarioId));
+    (pedido: SolicitudPreparacion, clave, usuarioId, resolver) => preparaciones.registrar(pantalla.evento.id, clave, pedido, usuarioId, resolver));
   const incierta = operacionStock.pendiente;
   const { guardando, error, enviar, limpiarError } = useEnvio();
   const circuito = pantalla.circuitos.find((c) => String(c.barra.id) === barraId);

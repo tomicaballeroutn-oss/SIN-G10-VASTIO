@@ -261,7 +261,7 @@ function NuevoRetiro({ entrega, habilitado, alRegistrar }: { entrega: Entrega; h
 
   const [avisoCompromisos, setAvisoCompromisos] = useState<string | null>(null);
   const operacionStock = useOperacionStock("retiro", [entrega.evento.id, entrega.barra.id].join("/"),
-    (pedido: DatosRetiro, clave, usuarioId) => entregas.retirar(entrega.evento.id, entrega.barra.id, pedido, clave, usuarioId));
+    (pedido: DatosRetiro, clave, usuarioId, resolver) => entregas.retirar(entrega.evento.id, entrega.barra.id, pedido, clave, usuarioId, resolver));
   const primero = entrega.estadoEntrega === null;
   const origen = directo && entrega.depositoMadre ? entrega.depositoMadre : entrega.origen;
   const agregadas = new Set(renglones.map((r) => r.bebida.id));

@@ -100,7 +100,7 @@ function escribir<P>(llave: string, operacion: Pendiente<P> | null) {
 
 export async function enviarOperacionStock<P, R>(
   ambito: AmbitoStock,
-  solicitar: (pedido: P, clave: string, usuarioId: number) => Promise<R>,
+  solicitar: (pedido: P, clave: string, usuarioId: number, resolver?: boolean) => Promise<R>,
   nueva?: { pedido: P },
   resolverClave?: string,
 ): Promise<{ respuesta: R; pedido: P }> {
@@ -135,18 +135,21 @@ export async function enviarOperacionStock<P, R>(
   });
 
   async function registrarResultado(confirmado: boolean) {
-    await locks.request(llave, () => {
+    return locks.request(llave, () => {
       const actual = leer<P>(llave);
       if (actual?.clave !== operacion.clave) return;
       // Un éxito confirma esa clave. Un rechazo descarta únicamente el envío que lo recibió.
       const sinResolver = actual.sinResolver - 1;
-      escribir(llave, confirmado || sinResolver === 0 ? null : { ...actual, sinResolver });
+      escribir(llave, confirmado ? null : { ...actual, sinResolver });
+      return !confirmado && sinResolver === 0;
     });
   }
 
   let respuesta: R;
   try {
-    respuesta = await solicitar(operacion.pedido, operacion.clave, usuarioId);
+    respuesta = resolverClave === undefined
+      ? await solicitar(operacion.pedido, operacion.clave, usuarioId)
+      : await solicitar(operacion.pedido, operacion.clave, usuarioId, true);
   } catch (error) {
     if (error instanceof ProblemaApi) {
       if (error.status === 409 && error.codigo === 'OPERACION_CANCELADA') {
@@ -156,7 +159,18 @@ export async function enviarOperacionStock<P, R>(
       if (resolverClave !== undefined) throw error;
       const validacionInicial = nueva && error.status === 400 && error.codigo === 'DATOS_INVALIDOS';
       const rechazoDeNegocio = RECHAZOS.has(error.codigo) && !(tipo === 'retiro' && error.codigo.startsWith('UBICACION_'));
-      if (validacionInicial || rechazoDeNegocio) await registrarResultado(false);
+      if ((validacionInicial || rechazoDeNegocio) && await registrarResultado(false)) {
+        // Aun cuando todos los envíos observados fallaron, solo el servidor puede cerrar la clave.
+        try {
+          const recuperada = await solicitar(operacion.pedido, operacion.clave, usuarioId, true);
+          await registrarResultado(true);
+          return { respuesta: recuperada, pedido: operacion.pedido };
+        } catch (resolucion) {
+          if (resolucion instanceof ProblemaApi && resolucion.status === 409 && resolucion.codigo === 'OPERACION_CANCELADA') {
+            await registrarResultado(true);
+          }
+        }
+      }
     }
     throw error;
   }

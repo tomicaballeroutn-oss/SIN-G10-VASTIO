@@ -201,3 +201,28 @@ El despliegue requiere completar la actualización del backend y Flyway V23 ante
 - La simulación de integración tomó como base el `main` remoto `db58c8d06486e1d07e452bd8d429c03e6035b902`. El árbol resultante coincidió con el del commit de cierre.
 
 **Veredicto de cierre. APTO CON OBSERVACIONES NO BLOQUEANTES.** B2.1 queda resuelto para intentos abandonados y B2.2 conserva la recuperación con saldo cero. Las observaciones corresponden a las fallas preexistentes de Playwright y a las condiciones de despliegue ya documentadas.
+
+## Resolución de claves con cargas inválidas
+
+La cuarta auditoría reprodujo el bloqueo con el formulario de rotura. Al ingresar 100.000.000 de cajas, el navegador guardó un intento por 600.000.000 de botellas. Al perderse el envío, tanto el reintento como la resolución recibían `400 DATOS_INVALIDOS`. La validación del DTO ocurría antes de que PostgreSQL pudiera sellar la clave.
+
+Retiro, recuento, rotura, carga inicial y preparación tienen ahora manejadores de resolución propios. El cliente envía el mismo método y recurso, la sesión vigente e `Idempotency-Key`. La resolución prescinde del cuerpo HTTP. Las rutas de ejecución conservan la deserialización, `@Valid`, las reglas de negocio y la comprobación de huella para reintentar un movimiento confirmado.
+
+La resolución usa la misma clave única de PostgreSQL que la ejecución. Si encuentra una confirmación, devuelve el comprobante original. Si gana la carrera, sella la clave sin producir movimientos. Un reintento válido sobre una clave sellada recibe `409 OPERACION_CANCELADA`. Una solicitud tardía con datos inválidos puede recibir un error de validación previo y tampoco produce movimientos. La autorización contextual del retiro se mantiene en la misma transacción.
+
+En preparación se conserva la unicidad histórica del comprobante por evento y clave, con el mismo bloqueo de evento para ejecución y resolución. Una cuenta autorizada solo puede recuperar su propio comprobante por la ruta de resolución. Las nuevas cancelaciones de preparación quedan en el registro idempotente por evento, cuenta y clave. También se siguen respetando las cancelaciones por evento que la versión anterior guardó en V23. V22 y V23 conservan sus archivos originales y no se requiere otra migración.
+
+El cliente retira el pendiente después de recibir el comprobante o `OPERACION_CANCELADA`. Cuando todos los envíos observados de un intento recibieron un rechazo conocido, solicita el cierre al servidor para permitir la corrección desde el formulario. Si esa resolución falla, el pendiente sigue disponible en el panel.
+
+Completar el recambio de instancias del backend antes de habilitar el frontend actualizado. Las instancias anteriores esperan un cuerpo al resolver y usan el registro anterior de cancelaciones de preparación. El requisito de HTTPS y Web Locks se mantiene.
+
+### Evidencia de verificación
+
+- Chrome reprodujo la carga de 100.000.000 de cajas en el formulario real, interrumpió el envío y reinició el navegador. La ejecución posterior devolvió 400, la resolución sin cuerpo selló la clave y los envíos tardíos dejaron el stock intacto. Una merma corregida con otra clave dejó el saldo en 9 tras un único descuento.
+- Se ejecutaron 27 casos HTTP con transacciones separadas en PostgreSQL, usando la misma clave en cada rechazo y su resolución. Cubrieron las cinco rutas, campos ausentes, cantidades fuera de rango, JSON malformado, tipos incompatibles, referencias inexistentes y longitud del detalle. Cada clave quedó cancelada de forma persistente y rechazó un envío tardío válido.
+- Las pruebas concurrentes observaron el bloqueo de las dos solicitudes en PostgreSQL. Se verificó que la confirmación ganadora devuelve el mismo comprobante y que la cancelación ganadora bloquea el movimiento. Al detener el backend durante una transacción se verificó rollback de la clave y del saldo. El reinicio conservó las cancelaciones de las cinco rutas. Una cuenta de Barra fuera de jornada recibió 403.
+- El pase focalizado de Playwright aprobó 16 casos con Chrome en escritorio y móvil emulado, incluida la recuperación de una merma con saldo cero. Vitest aprobó los 700 casos en serie. ESLint y el build de producción completaron correctamente.
+- Maven verify aprobó 69 pruebas unitarias y 1036 de integración, incluidos 22 casos parametrizados de resolución. Se preservó un comprobante emitido bajo V22 tras aplicar V23.
+- La simulación de integración contra main remoto `db58c8d06486e1d07e452bd8d429c03e6035b902` produjo el mismo árbol del commit.
+
+**Veredicto. APTO CON OBSERVACIONES NO BLOQUEANTES.** La resolución de cargas inválidas cierra B2.1 y conserva B2.2. Se mantiene la condición de despliegue coordinado descrita arriba.

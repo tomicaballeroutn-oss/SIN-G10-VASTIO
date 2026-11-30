@@ -76,18 +76,17 @@ public class InventarioInicialController {
         return respuesta(inventario.carga(ubicacionId));
     }
 
-    @PutMapping({"/{ubicacionId}", "/{ubicacionId}/{resolucion:resolucion}"})
+    @PutMapping("/{ubicacionId}")
     @Operation(summary = "Guardar la carga inicial", description = """
             Se puede guardar varias veces. Una bebida nueva genera INVENTARIO_INICIAL; una ya cargada que cambia, un AJUSTE
             por la diferencia con el motivo «Error de carga» que referencia al original. Si la ubicación tiene movimientos
             de otro tipo, se rechaza: se corrige con un recuento.""")
     public CargaResponse guardar(@PathVariable short ubicacionId, @RequestHeader("Idempotency-Key") String clave,
-            @PathVariable(required = false) String resolucion,
             @Valid @RequestBody CargaRequest pedido,
             @AuthenticationPrincipal Jwt jwt) {
         List<Renglon> renglones = pedido.renglones().stream().map(r -> new Renglon(r.bebidaId(), r.cantidad())).toList();
         long usuarioId = UsuarioActual.de(jwt).id();
-        return idempotencia.ejecutar("inventario-inicial/" + ubicacionId, usuarioId, clave, resolucion != null, pedido, CargaResponse.class,
+        return idempotencia.ejecutar("inventario-inicial/" + ubicacionId, usuarioId, clave, pedido, CargaResponse.class,
                 () -> respuesta(inventario.guardar(ubicacionId, renglones, usuarioId)));
     }
 
@@ -96,5 +95,11 @@ public class InventarioInicialController {
                 : new Persona(carga.ultimoUsuarioId(), usuarios.nombres(List.of(carga.ultimoUsuarioId())).getOrDefault(carga.ultimoUsuarioId(), ""));
         List<RenglonDto> renglones = carga.cargado().entrySet().stream().map(e -> new RenglonDto(e.getKey(), e.getValue())).toList();
         return new CargaResponse(UbicacionResumen.de(carga.ubicacion()), carga.cerrada(), renglones, usuario, carga.ultimaModificacion());
+    }
+    @PutMapping("/{ubicacionId}/resolucion")
+    public CargaResponse resolverCarga(@PathVariable short ubicacionId, @RequestHeader("Idempotency-Key") String clave,
+            @AuthenticationPrincipal Jwt jwt) {
+        return idempotencia.resolver("inventario-inicial/" + ubicacionId, UsuarioActual.de(jwt).id(), clave,
+                CargaResponse.class, () -> {});
     }
 }

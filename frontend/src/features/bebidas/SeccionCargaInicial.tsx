@@ -72,7 +72,7 @@ function Formulario({ carga, catalogo, alGuardar }: {
   const [aviso, setAviso] = useState<string | null>(null);
   const { guardando, error, enviar } = useEnvio();
   const operacionStock = useOperacionStock('carga-inicial', String(carga.ubicacion.id),
-    (pedido: Parameters<typeof inventarioInicial.guardar>[1], clave, usuarioId) => inventarioInicial.guardar(carga.ubicacion.id, pedido, clave, usuarioId));
+    (pedido: Parameters<typeof inventarioInicial.guardar>[1], clave, usuarioId, resolver) => inventarioInicial.guardar(carga.ubicacion.id, pedido, clave, usuarioId, resolver));
 
   // Las activas, más las dadas de baja que ya tienen algo cargado (se pueden corregir).
   const filas = catalogo.filter((b) => b.activo || (cargado.get(b.id) ?? 0) !== 0);

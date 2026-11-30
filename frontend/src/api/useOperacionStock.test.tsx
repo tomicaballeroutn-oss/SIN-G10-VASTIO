@@ -57,6 +57,7 @@ it('permite corregir un pedido nuevo rechazado por validación y conserva un rei
   const validacion = new ProblemaApi(400, 'DATOS_INVALIDOS', 'Datos inválidos', 'Corregí la cantidad.');
   const solicitar = vi.fn<(pedido: { cantidad: number }, clave: string) => Promise<void>>()
     .mockRejectedValueOnce(validacion)
+    .mockRejectedValueOnce(new ProblemaApi(409, 'OPERACION_CANCELADA', 'Cancelada', 'Cancelada'))
     .mockRejectedValueOnce(ProblemaApi.sinConexion())
     .mockRejectedValueOnce(validacion);
   const { result } = renderHook(() => useOperacionStock('rotura', '5/8', solicitar), { wrapper: sesion(1) });
@@ -69,7 +70,8 @@ it('permite corregir un pedido nuevo rechazado por validación y conserva un rei
     await expect(result.current.recuperar()).rejects.toBe(validacion);
   });
   expect(result.current.pendiente).toBe(true);
-  expect(solicitar.mock.calls[1]).toEqual(solicitar.mock.calls[2]);
+  expect(solicitar.mock.calls[1]).toEqual([...solicitar.mock.calls[0], true]);
+  expect(solicitar.mock.calls[2]).toEqual(solicitar.mock.calls[3]);
 });
 
 
@@ -144,5 +146,25 @@ it('recupera un pendiente de la versión anterior con su clave original', async 
   const { result } = renderHook(() => useOperacionStock('rotura', '1/2', solicitar), { wrapper: sesion(1) });
   await act(async () => { await result.current.recuperar(); });
   expect(solicitar).toHaveBeenCalledWith(2, 'anterior', 1);
+  expect(result.current.pendiente).toBe(false);
+});
+
+it('conserva la clave si falla el sellado de un rechazo y la libera al recibir la cancelación', async () => {
+  const rechazo = new ProblemaApi(400, 'DATOS_INVALIDOS', 'Datos inválidos', 'Corregí la cantidad.');
+  const cancelacion = new ProblemaApi(409, 'OPERACION_CANCELADA', 'Cancelada', 'Cancelada');
+  const solicitar = vi.fn<(pedido: number, clave: string, usuarioId: number, resolver?: boolean) => Promise<string>>()
+    .mockRejectedValueOnce(rechazo)
+    .mockRejectedValueOnce(ProblemaApi.sinConexion())
+    .mockRejectedValueOnce(cancelacion);
+  const { result } = renderHook(() => useOperacionStock('rotura', '1/2', solicitar), { wrapper: sesion(1) });
+  await act(async () => {
+    await expect(result.current.iniciar(600000000)).rejects.toBe(rechazo);
+    await expect(result.current.iniciar(1)).rejects.toMatchObject({ codigo: 'OPERACION_CAMBIO' });
+  });
+  expect(result.current.pendiente).toBe(true);
+  expect(solicitar.mock.calls[1]).toEqual([...solicitar.mock.calls[0], true]);
+  await act(async () => {
+    await expect(result.current.recuperar()).rejects.toBe(cancelacion);
+  });
   expect(result.current.pendiente).toBe(false);
 });

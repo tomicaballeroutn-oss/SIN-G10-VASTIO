@@ -32,7 +32,7 @@ public class PreparacionController {
         var p = preparaciones.pantalla(eventoId);
         return PantallaResponse.de(p, usuarios.nombres(p.historial().stream().map(r -> r.preparacion().getUsuarioId()).distinct().toList()));
     }
-    @PostMapping({"", "/{resolucion:resolucion}"})
+    @PostMapping
     @Operation(summary = "Registrar preparación", description = """
             Confirmado o En curso. Bebidas activas, cantidades positivas en botellas enteras, sin repetir.
             Destino revisado debe coincidir con la transición activa de la barra del salón. Actualiza ambos saldos
@@ -43,10 +43,19 @@ public class PreparacionController {
             Operaciones e historial inmutables. 403 para los perfiles no autorizados.""")
     public ResponseEntity<Response> registrar(@PathVariable long eventoId,
             @RequestHeader("Idempotency-Key") String clave,
-            @PathVariable(required = false) String resolucion, @Valid @RequestBody Request pedido,
+            @Valid @RequestBody Request pedido,
             @AuthenticationPrincipal Jwt jwt) {
-        var r = preparaciones.registrar(eventoId, clave, pedido.datos(), UsuarioActual.de(jwt).id(), resolucion != null);
-        return ResponseEntity.status(r.repetida() ? 200 : 201).body(Response.de(r.registrada(),
-                usuarios.nombres(List.of(r.registrada().preparacion().getUsuarioId()))));
+        var r = preparaciones.registrar(eventoId, clave, pedido.datos(), UsuarioActual.de(jwt).id());
+        return ResponseEntity.status(r.repetida() ? 200 : 201).body(respuesta(r.registrada()));
+    }
+
+    @PostMapping("/resolucion")
+    public Response resolver(@PathVariable long eventoId, @RequestHeader("Idempotency-Key") String clave,
+            @AuthenticationPrincipal Jwt jwt) {
+        return respuesta(preparaciones.resolver(eventoId, clave, UsuarioActual.de(jwt).id()));
+    }
+
+    private Response respuesta(PreparacionService.Registrada registrada) {
+        return Response.de(registrada, usuarios.nombres(List.of(registrada.preparacion().getUsuarioId())));
     }
 }

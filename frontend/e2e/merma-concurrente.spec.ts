@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
+import { chromium, expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 
 const nombreUsuario = process.env.E2E_USUARIO ?? 'direccion';
 const contrasena = process.env.E2E_CONTRASENA;
@@ -223,5 +223,65 @@ test('cancelar devuelve el comprobante si otra pestaña ya confirmó la misma cl
     expect(await saldo()).toBe(9);
   } finally {
     devolver.resolve();
+  }
+});
+
+
+test('cancela una cantidad fuera de rango después de reiniciar Chrome y corrige con un solo descuento', async ({ request, baseURL }, info) => {
+  const { abrir, saldo } = await preparar(request, info, 1, 10);
+  const perfil = info.outputPath('perfil-chrome');
+  const iniciar = () => chromium.launchPersistentContext(perfil, { channel: 'chrome', baseURL });
+  let contexto = await iniciar();
+  try {
+    let pagina = contexto.pages()[0];
+    await ingresar(pagina);
+    const dialogo = await abrir(pagina);
+    await dialogo.locator('input[inputmode="numeric"]').first().fill('100000000');
+    const interceptada = Promise.withResolvers<{ clave: string; cuerpo: Record<string, unknown> }>();
+    await pagina.route(RUTA, async (ruta) => {
+      const clave = ruta.request().headers()['idempotency-key'];
+      const cuerpo = ruta.request().postDataJSON();
+      await ruta.abort('failed');
+      interceptada.resolve({ clave, cuerpo });
+    }, { times: 1 });
+    await dialogo.getByRole('button', { name: 'Declarar rotura', exact: true }).click();
+    const { clave, cuerpo } = await interceptada.promise;
+    expect(cuerpo.cantidad).toBe(600000000);
+    expect(await saldo()).toBe(10);
+    await contexto.close();
+
+    contexto = await iniciar();
+    pagina = contexto.pages()[0];
+    await pagina.goto('/existencias');
+    await pagina.getByText('Operaciones de stock pendientes (1)', { exact: true }).click();
+    const rechazo = pagina.waitForResponse((r) => r.url().endsWith('/ajustes/rotura'));
+    await pagina.getByRole('button', { name: /^Recuperar rotura de ubicación 1/ }).click();
+    expect(await (await rechazo).json()).toMatchObject({ codigo: 'DATOS_INVALIDOS' });
+
+    const respuesta = pagina.waitForResponse((r) => r.url().endsWith('/ajustes/rotura/resolucion'));
+    await pagina.getByRole('button', { name: /^Cancelar si sigue pendiente rotura de ubicación 1/ }).click();
+    const cancelacion = await respuesta;
+    expect(cancelacion.request().headers()['idempotency-key']).toBe(clave);
+    expect(cancelacion.request().postData()).toBeNull();
+    expect(await cancelacion.json()).toMatchObject({ codigo: 'OPERACION_CANCELADA' });
+    await expect(pagina.getByText(/Intento cancelado/)).toBeVisible();
+
+    const headers = { Authorization: (await cancelacion.request().allHeaders()).authorization, 'Idempotency-Key': clave };
+    expect((await request.post('/api/v1/ajustes/rotura', { headers, data: cuerpo })).status()).toBe(400);
+    // Una solicitud que pasa la validación tampoco puede utilizar la clave sellada.
+    const tardiaValida = await request.post('/api/v1/ajustes/rotura', { headers, data: { ...cuerpo, cantidad: 1 } });
+    expect(await tardiaValida.json()).toMatchObject({ codigo: 'OPERACION_CANCELADA' });
+    expect(await saldo()).toBe(10);
+
+    const corregida = await abrir(pagina);
+    await corregida.getByRole('button', { name: 'Sumar 1' }).last().click();
+    const confirmado = pagina.waitForResponse((r) => r.url().endsWith('/ajustes/rotura'));
+    await corregida.getByRole('button', { name: 'Declarar rotura', exact: true }).click();
+    const nueva = await confirmado;
+    expect(nueva.status()).toBe(200);
+    expect(nueva.request().headers()['idempotency-key']).not.toBe(clave);
+    expect(await saldo()).toBe(9);
+  } finally {
+    await contexto.close();
   }
 });

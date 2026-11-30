@@ -38,7 +38,7 @@ class OperacionStockIdempotenteIT {
         var enResolucion = new CountDownLatch(1);
         var liberar = new CountDownLatch(1);
         try (var hilos = Executors.newVirtualThreadPerTaskExecutor()) {
-            var ejecucion = hilos.submit(() -> idempotencia.ejecutar("rotura", usuario, clave, false,
+            var ejecucion = hilos.submit(() -> idempotencia.ejecutar("rotura", usuario, clave,
                     pedido, String.class, () -> {
                         jdbc.update("""
                                 INSERT INTO operacion_stock_idempotente (alcance, usuario_id, clave, huella, respuesta)
@@ -54,8 +54,7 @@ class OperacionStockIdempotenteIT {
                 var resolucion = hilos.submit(() -> {
                     enResolucion.countDown();
                     try {
-                        return idempotencia.ejecutar("rotura", usuario, clave, true, pedido, String.class,
-                                () -> { throw new AssertionError("Resolver no debe ejecutar"); });
+                        return idempotencia.resolver("rotura", usuario, clave, String.class, () -> {});
                     } catch (OperacionStockCancelada ex) {
                         return ex.getCodigo();
                     }
@@ -71,7 +70,7 @@ class OperacionStockIdempotenteIT {
                     assertThatThrownBy(() -> ejecucion.get(5, SECONDS))
                             .hasRootCauseMessage("Falla transaccional simulada");
                     assertThat(resolucion.get(5, SECONDS)).isEqualTo("OPERACION_CANCELADA");
-                    assertThatThrownBy(() -> idempotencia.ejecutar("rotura", usuario, clave, false, pedido,
+                    assertThatThrownBy(() -> idempotencia.ejecutar("rotura", usuario, clave, pedido,
                             String.class, () -> { throw new AssertionError("La clave quedó cancelada"); }))
                             .isInstanceOf(OperacionStockCancelada.class);
                 }

@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.EntityManager;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -86,41 +87,19 @@ public class PreparacionService {
 
     @Transactional
     public Resultado registrar(long eventoId, String clave, Datos datos, long usuarioId) {
-        return registrar(eventoId, clave, datos, usuarioId, false);
-    }
-
-    @Transactional(noRollbackFor = OperacionStockCancelada.class)
-    public Resultado registrar(long eventoId, String clave, Datos datos, long usuarioId, boolean resolver) {
-        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
-            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir la preparación antes de registrar.");
-        }
+        validarClave(clave);
+        validarCantidades(datos);
         String huella = huella(datos);
-        // Serializa también solicitudes con una clave nueva para este evento. Se refresca después de esperar.
+        // El mismo bloqueo ordena tanto la preparación como la resolución de sus claves.
         EventoOperativo evento = operaciones.bloquear(eventoId);
+        verificarCancelacion(eventoId, clave, usuarioId);
         Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndClave(eventoId, clave);
         if (anterior.isPresent()) {
             if (!anterior.get().getHuella().equals(huella)) {
                 throw ProblemaException.conflicto("CLAVE_REUTILIZADA", "Esta confirmación corresponde a otra carga. Recuperá la preparación anterior.");
             }
-            // Antes de estado, actividad del catálogo o configuración: recuperar un commit nunca vuelve a mover stock.
             return new Resultado(registrada(anterior.get()), true);
         }
-        Optional<String> cancelada = jdbc.query("""
-                SELECT huella FROM preparacion_evento_cancelada WHERE evento_id = ? AND clave = ?
-                """, (rs, fila) -> rs.getString("huella"), eventoId, clave).stream().findFirst();
-        if (cancelada.isPresent()) {
-            if (!cancelada.get().equals(huella)) {
-                throw ProblemaException.conflicto("CLAVE_REUTILIZADA", "Esta confirmación corresponde a otra carga.");
-            }
-            throw new OperacionStockCancelada();
-        }
-        if (resolver) {
-            jdbc.update("""
-                    INSERT INTO preparacion_evento_cancelada (evento_id, clave, huella) VALUES (?, ?, ?)
-                    """, eventoId, clave, huella);
-            throw new OperacionStockCancelada();
-        }
-        validarCantidades(datos);
         if (evento.estado() != EstadoEvento.CONFIRMADO && evento.estado() != EstadoEvento.EN_CURSO) {
             throw ProblemaException.conflicto("ESTADO_NO_PERMITE", "El evento está en %s: prepará bebida con el evento confirmado o en curso."
                     .formatted(evento.nombreDelEstado()));
@@ -213,6 +192,40 @@ public class PreparacionService {
         if (!madre.isActivo() || !destino.isActivo() || destino.getTipo() != TipoUbicacion.TRANSICION
                 || !barra.getAbastecimiento().getId().equals(destino.getId())) {
             throw ProblemaException.conflicto("CIRCUITO_CAMBIADO", "Cambió el abastecimiento de la barra o el destino está inactivo. Volvé a cargar la preparación.");
+        }
+    }
+
+    @Transactional(noRollbackFor = OperacionStockCancelada.class)
+    public Registrada resolver(long eventoId, String clave, long usuarioId) {
+        validarClave(clave);
+        operaciones.bloquear(eventoId);
+        verificarCancelacion(eventoId, clave, usuarioId);
+        Optional<PreparacionEvento> anterior = preparaciones.findByEventoIdAndClave(eventoId, clave);
+        if (anterior.isPresent()) {
+            if (anterior.get().getUsuarioId() != usuarioId) {
+                throw new AccessDeniedException("La preparación corresponde a otra cuenta.");
+            }
+            return registrada(anterior.get());
+        }
+        jdbc.update("""
+                INSERT INTO operacion_stock_idempotente (alcance, usuario_id, clave, huella, cancelada)
+                VALUES (?, ?, ?, repeat('0', 64), true)
+                """, "preparacion/" + eventoId, usuarioId, clave);
+        throw new OperacionStockCancelada();
+    }
+
+    private void verificarCancelacion(long eventoId, String clave, long usuarioId) {
+        boolean cancelada = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM preparacion_evento_cancelada WHERE evento_id = ? AND clave = ?)
+                    OR EXISTS (SELECT 1 FROM operacion_stock_idempotente
+                        WHERE alcance = ? AND usuario_id = ? AND clave = ? AND cancelada)
+                """, Boolean.class, eventoId, clave, "preparacion/" + eventoId, usuarioId, clave));
+        if (cancelada) throw new OperacionStockCancelada();
+    }
+
+    private void validarClave(String clave) {
+        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
+            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir la preparación antes de registrar.");
         }
     }
 

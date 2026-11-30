@@ -26,6 +26,7 @@ function backend({ metodo, ruta, cuerpo }: Pedido) {
     const { cantidadContada } = cuerpo as { cantidadContada: number };
     return json(200, { registrado: cantidadContada !== 10, movimientoId: 1, tipo: 'AJUSTE', saldoAnterior: 10, saldo: cantidadContada, diferencia: cantidadContada - 10, avisoSaldoNegativo: false });
   }
+  if (ruta === '/ajustes/rotura/resolucion') return problema(409, 'OPERACION_CANCELADA', 'Intento cancelado.');
   if (metodo === 'POST' && ruta === '/ajustes/rotura') {
     const { cantidad } = cuerpo as { cantidad: number };
     if (cantidad > 10) return problema(422, 'STOCK_INSUFICIENTE', 'Stock insuficiente. Ajustá las cantidades o registrá un ingreso.');

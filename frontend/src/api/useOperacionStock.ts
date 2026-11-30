@@ -3,7 +3,7 @@ import { useSesion } from '../features/sesion/contexto';
 import { enviarOperacionStock, leerPendiente, suscribirStock, type TipoOperacionStock } from './operacionesStock';
 import { ProblemaApi } from './problema';
 
-export function useOperacionStock<P, R>(tipo: TipoOperacionStock, recurso: string, solicitar: (pedido: P, clave: string, usuarioId: number) => Promise<R>) {
+export function useOperacionStock<P, R>(tipo: TipoOperacionStock, recurso: string, solicitar: (pedido: P, clave: string, usuarioId: number, resolver?: boolean) => Promise<R>) {
   const usuarioId = useSesion().usuario?.id;
   const leer = useCallback(() => usuarioId === undefined ? null : leerPendiente([usuarioId, tipo, recurso]),
     [usuarioId, tipo, recurso]);

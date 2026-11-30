@@ -26,44 +26,64 @@ class OperacionStockIdempotente {
         this.json = json;
     }
 
-    @Transactional(noRollbackFor = OperacionStockCancelada.class)
-    public <R> R ejecutar(String alcance, long usuarioId, String clave, boolean resolver, Object pedido, Class<R> tipo, Supplier<R> operacion) {
-        return ejecutar(alcance, usuarioId, clave, resolver, pedido, tipo, operacion, () -> {});
+    @Transactional
+    public <R> R ejecutar(String alcance, long usuarioId, String clave, Object pedido, Class<R> tipo, Supplier<R> operacion) {
+        return ejecutar(alcance, usuarioId, clave, pedido, tipo, operacion, () -> {});
     }
 
-    @Transactional(noRollbackFor = OperacionStockCancelada.class)
-    public <R> R ejecutar(String alcance, long usuarioId, String clave, boolean resolver, Object pedido, Class<R> tipo,
+    @Transactional
+    public <R> R ejecutar(String alcance, long usuarioId, String clave, Object pedido, Class<R> tipo,
             Supplier<R> operacion, Runnable autorizarRecuperacion) {
-        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
-            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir el formulario antes de registrar.");
-        }
+        validarClave(clave);
         String huella = huella(pedido);
-        int nuevo = jdbc.update("""
-                INSERT INTO operacion_stock_idempotente (alcance, usuario_id, clave, huella, cancelada)
-                VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-                """, alcance, usuarioId, clave, huella, resolver);
-        if (resolver || nuevo == 0) autorizarRecuperacion.run();
-        if (nuevo == 0) {
-            return jdbc.queryForObject("""
-                    SELECT huella, respuesta, cancelada FROM operacion_stock_idempotente
-                    WHERE alcance = ? AND usuario_id = ? AND clave = ?
-                    """, (rs, fila) -> {
-                        if (!huella.equals(rs.getString("huella"))) {
-                            throw ProblemaException.conflicto("CLAVE_REUTILIZADA",
-                                    "Esta confirmación corresponde a otra carga. Recuperá la operación anterior.");
-                        }
-                        if (rs.getBoolean("cancelada")) throw new OperacionStockCancelada();
-                        return json.readerFor(tipo).without(DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
-                                .readValue(rs.getString("respuesta"));
-                    }, alcance, usuarioId, clave);
+        if (insertar(alcance, usuarioId, clave, huella, false) == 0) {
+            autorizarRecuperacion.run();
+            return recuperar(alcance, usuarioId, clave, tipo, huella);
         }
-        if (resolver) throw new OperacionStockCancelada();
         R respuesta = operacion.get();
         jdbc.update("""
                 UPDATE operacion_stock_idempotente SET respuesta = ?
                 WHERE alcance = ? AND usuario_id = ? AND clave = ?
                 """, json.writeValueAsString(respuesta), alcance, usuarioId, clave);
         return respuesta;
+    }
+
+    @Transactional(noRollbackFor = OperacionStockCancelada.class)
+    public <R> R resolver(String alcance, long usuarioId, String clave, Class<R> tipo, Runnable autorizar) {
+        validarClave(clave);
+        // La unicidad espera al commit o rollback de cualquier ejecución concurrente de esta identidad.
+        int nuevo = insertar(alcance, usuarioId, clave, "0".repeat(64), true);
+        autorizar.run();
+        if (nuevo != 0) throw new OperacionStockCancelada();
+        return recuperar(alcance, usuarioId, clave, tipo, null);
+    }
+
+    private int insertar(String alcance, long usuarioId, String clave, String huella, boolean cancelada) {
+        return jdbc.update("""
+                INSERT INTO operacion_stock_idempotente (alcance, usuario_id, clave, huella, cancelada)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, alcance, usuarioId, clave, huella, cancelada);
+    }
+
+    private <R> R recuperar(String alcance, long usuarioId, String clave, Class<R> tipo, String huella) {
+        return jdbc.queryForObject("""
+                SELECT huella, respuesta, cancelada FROM operacion_stock_idempotente
+                WHERE alcance = ? AND usuario_id = ? AND clave = ?
+                """, (rs, fila) -> {
+                    if (rs.getBoolean("cancelada")) throw new OperacionStockCancelada();
+                    if (huella != null && !huella.equals(rs.getString("huella"))) {
+                        throw ProblemaException.conflicto("CLAVE_REUTILIZADA",
+                                "Esta confirmación corresponde a otra carga. Recuperá la operación anterior.");
+                    }
+                    return json.readerFor(tipo).without(DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+                            .readValue(rs.getString("respuesta"));
+                }, alcance, usuarioId, clave);
+    }
+
+    private void validarClave(String clave) {
+        if (clave == null || !clave.matches("[A-Za-z0-9_-]{1,100}")) {
+            throw ProblemaException.reglaDeNegocio("CLAVE_INVALIDA", "Volvé a abrir el formulario antes de registrar.");
+        }
     }
 
     private String huella(Object pedido) {

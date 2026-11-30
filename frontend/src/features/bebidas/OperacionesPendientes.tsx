@@ -28,11 +28,10 @@ function descripcion([, tipo, recurso]: AmbitoStock) {
 }
 
 async function recuperar(ambito: AmbitoStock, resolverClave?: string) {
-  const resolver = resolverClave !== undefined;
   const [, tipo, recurso] = ambito;
   const [primero, segundo] = recurso.split('/').map(Number);
   try {
-    const resultado = await enviarOperacionStock<unknown, string | null>(ambito, async (pedido, clave, usuarioId) => {
+    const resultado = await enviarOperacionStock<unknown, string | null>(ambito, async (pedido, clave, usuarioId, resolver) => {
       switch (tipo) {
         case 'rotura':
           await ajustes.rotura(pedido as Parameters<typeof ajustes.rotura>[0], clave, usuarioId, resolver);
